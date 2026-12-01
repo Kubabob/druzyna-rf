@@ -11,4 +11,5 @@ else
   echo "esptool not found: pip install esptool, or install uv" >&2
   exit 1
 fi
-"${esptool[@]}" --chip esp32 --port "$port" -b 460800 write-flash @flash_args
+# The CP2102 boards were unreliable at 460800; 115200 always worked.
+"${esptool[@]}" --chip esp32 --port "$port" -b 115200 write-flash @flash_args
