@@ -54,7 +54,16 @@ static bool is_coordinator = true;
 static bool topology_dirty = true;
 static SemaphoreHandle_t peer_mutex;
 
-static void upsert_peer(const uint8_t *mac, int8_t rssi)
+typedef enum {
+    PEER_UPDATED = 0,
+    PEER_ADDED,
+    PEER_DROPPED,   /* table full, message had no room */
+} peer_evt_t;
+
+/* Must be called with peer_mutex held. Never logs: the caller does that
+ * after releasing the mutex so the Wi-Fi RX path is not blocked on the
+ * UART. */
+static peer_evt_t upsert_peer(const uint8_t *mac, int8_t rssi)
 {
     int64_t now_ms = esp_timer_get_time() / 1000;
     int free_idx = -1;
@@ -63,21 +72,23 @@ static void upsert_peer(const uint8_t *mac, int8_t rssi)
         if (peers[i].active && memcmp(peers[i].mac, mac, 6) == 0) {
             peers[i].last_seen_ms = now_ms;
             peers[i].rssi = rssi;
-            return;
+            return PEER_UPDATED;
         }
         if (!peers[i].active && free_idx == -1) {
             free_idx = i;
         }
     }
 
-    if (free_idx != -1) {
-        peers[free_idx].active = true;
-        memcpy(peers[free_idx].mac, mac, 6);
-        peers[free_idx].last_seen_ms = now_ms;
-        peers[free_idx].rssi = rssi;
-        topology_dirty = true;
-        ESP_LOGI(TAG, "[JOIN] New node detected: " MACSTR " (RSSI: %d dBm)", MAC2STR(mac), rssi);
+    if (free_idx == -1) {
+        return PEER_DROPPED;
     }
+
+    peers[free_idx].active = true;
+    memcpy(peers[free_idx].mac, mac, 6);
+    peers[free_idx].last_seen_ms = now_ms;
+    peers[free_idx].rssi = rssi;
+    topology_dirty = true;
+    return PEER_ADDED;
 }
 
 static void espnow_recv_cb(const esp_now_recv_info_t *recv_info, const uint8_t *data, int len)
@@ -99,27 +110,31 @@ static void espnow_recv_cb(const esp_now_recv_info_t *recv_info, const uint8_t *
     }
 
     int8_t rssi = (recv_info->rx_ctrl != NULL) ? recv_info->rx_ctrl->rssi : 0;
+    peer_evt_t evt;
 
     xSemaphoreTake(peer_mutex, portMAX_DELAY);
-    upsert_peer(src_mac, rssi);
+    evt = upsert_peer(src_mac, rssi);
     if (!is_coordinator && memcmp(src_mac, coord_mac, 6) == 0 && pkt->epoch > current_epoch) {
         current_epoch = pkt->epoch;
     }
     xSemaphoreGive(peer_mutex);
+
+    if (evt == PEER_ADDED) {
+        ESP_LOGI(TAG, "[JOIN] New node detected: " MACSTR " (RSSI: %d dBm)", MAC2STR(src_mac), rssi);
+    }
 }
 
+/* Mutates the shared mesh state on a membership change. Must be called
+ * with peer_mutex held; all logging happens in the log_* helpers below,
+ * after the mutex is released. */
 static void evaluate_topology(void)
 {
     uint8_t best_mac[6];
     memcpy(best_mac, own_mac, 6);
-    int active_count = 1;
 
     for (int i = 0; i < MAX_PEERS; i++) {
-        if (peers[i].active) {
-            active_count++;
-            if (memcmp(peers[i].mac, best_mac, 6) < 0) {
-                memcpy(best_mac, peers[i].mac, 6);
-            }
+        if (peers[i].active && memcmp(peers[i].mac, best_mac, 6) < 0) {
+            memcpy(best_mac, peers[i].mac, 6);
         }
     }
 
@@ -131,79 +146,133 @@ static void evaluate_topology(void)
         current_epoch++;
     }
 
+    topology_dirty = false;
+}
+
+/* Point-in-time copy of the mesh state, so logging can run without the
+ * mutex held. Must be called with peer_mutex held. */
+typedef struct {
+    peer_entry_t peers[MAX_PEERS];
+    int peer_count;
+    uint8_t coord_mac[6];
+    bool is_coordinator;
+    uint32_t epoch;
+    uint8_t left[MAX_PEERS][6];
+    int left_count;
+} mesh_snapshot_t;
+
+static void snapshot_fill(mesh_snapshot_t *snap)
+{
+    memcpy(snap->peers, peers, sizeof(peers));
+    snap->peer_count = 0;
+    for (int i = 0; i < MAX_PEERS; i++) {
+        if (snap->peers[i].active) {
+            snap->peer_count++;
+        }
+    }
+    memcpy(snap->coord_mac, coord_mac, 6);
+    snap->is_coordinator = is_coordinator;
+    snap->epoch = current_epoch;
+}
+
+static void log_leaves(const mesh_snapshot_t *snap)
+{
+    for (int i = 0; i < snap->left_count; i++) {
+        ESP_LOGW(TAG, "[LEAVE] Node timeout: " MACSTR, MAC2STR(snap->left[i]));
+    }
+}
+
+static void log_topology(const mesh_snapshot_t *snap)
+{
+    int total_nodes = snap->peer_count + 1;
     const char *mode = "STANDALONE";
-    if (active_count == 2) {
+    if (total_nodes == 2) {
         mode = "PAIR_LINK";
-    } else if (active_count >= 3) {
+    } else if (total_nodes >= 3) {
         mode = "MESH_TDMA";
     }
 
     ESP_LOGI(TAG, "=== TOPOLOGY RECONFIGURED ===");
     ESP_LOGI(TAG, "Mode: %s | Total Nodes: %d | Coordinator: " MACSTR " (%s) | Epoch: %lu",
-             mode, active_count, MAC2STR(coord_mac),
-             is_coordinator ? "SELF" : "REMOTE",
-             (unsigned long)current_epoch);
+             mode, total_nodes, MAC2STR(snap->coord_mac),
+             snap->is_coordinator ? "SELF" : "REMOTE",
+             (unsigned long)snap->epoch);
 
     for (int i = 0; i < MAX_PEERS; i++) {
-        if (peers[i].active) {
+        if (snap->peers[i].active) {
             ESP_LOGI(TAG, "  Link: " MACSTR " <-> " MACSTR " | RSSI: %d dBm",
-                     MAC2STR(own_mac), MAC2STR(peers[i].mac), peers[i].rssi);
+                     MAC2STR(own_mac), MAC2STR(snap->peers[i].mac), snap->peers[i].rssi);
         }
     }
+}
 
-    topology_dirty = false;
+static void log_status(const mesh_snapshot_t *snap)
+{
+    ESP_LOGI(TAG, "[HEARTBEAT] Self: " MACSTR " | Role: %s | Active Peers: %d | Epoch: %lu",
+             MAC2STR(own_mac),
+             snap->is_coordinator ? "COORDINATOR" : "WORKER",
+             snap->peer_count,
+             (unsigned long)snap->epoch);
 }
 
 static void network_task(void *pvParameters)
 {
     int64_t last_hb_ms = 0;
     int64_t last_status_ms = 0;
+    mesh_snapshot_t snap;
 
     while (1) {
         int64_t now_ms = esp_timer_get_time() / 1000;
+        heartbeat_pkt_t pkt = { .msg_type = MSG_TYPE_HEARTBEAT };
+        bool log_topo;
+        bool send_hb;
+        bool log_status_now;
 
+        snap.left_count = 0;
+
+        /* --- locked section: state mutation only, no logging --- */
         xSemaphoreTake(peer_mutex, portMAX_DELAY);
 
         for (int i = 0; i < MAX_PEERS; i++) {
             if (peers[i].active && (now_ms - peers[i].last_seen_ms > PEER_TIMEOUT_MS)) {
                 peers[i].active = false;
                 topology_dirty = true;
-                ESP_LOGW(TAG, "[LEAVE] Node timeout: " MACSTR, MAC2STR(peers[i].mac));
+                memcpy(snap.left[snap.left_count++], peers[i].mac, 6);
             }
         }
 
-        if (topology_dirty) {
+        log_topo = topology_dirty;
+        if (log_topo) {
             evaluate_topology();
         }
 
-        if (now_ms - last_hb_ms >= HEARTBEAT_INTERVAL_MS) {
-            heartbeat_pkt_t pkt = {
-                .msg_type = MSG_TYPE_HEARTBEAT,
-                .epoch = current_epoch
-            };
+        send_hb = (now_ms - last_hb_ms >= HEARTBEAT_INTERVAL_MS);
+        if (send_hb) {
+            pkt.epoch = current_epoch;
             memcpy(pkt.coord_mac, coord_mac, 6);
-
-            xSemaphoreGive(peer_mutex);
-            esp_now_send(broadcast_mac, (uint8_t *)&pkt, sizeof(pkt));
-            last_hb_ms = now_ms;
-        } else {
-            xSemaphoreGive(peer_mutex);
         }
 
-        if (now_ms - last_status_ms >= STATUS_LOG_INTERVAL_MS) {
-            xSemaphoreTake(peer_mutex, portMAX_DELAY);
-            int peer_count = 0;
-            for (int i = 0; i < MAX_PEERS; i++) {
-                if (peers[i].active) {
-                    peer_count++;
-                }
-            }
-            ESP_LOGI(TAG, "[HEARTBEAT] Self: " MACSTR " | Role: %s | Active Peers: %d | Epoch: %lu",
-                     MAC2STR(own_mac),
-                     is_coordinator ? "COORDINATOR" : "WORKER",
-                     peer_count,
-                     (unsigned long)current_epoch);
-            xSemaphoreGive(peer_mutex);
+        log_status_now = (now_ms - last_status_ms >= STATUS_LOG_INTERVAL_MS);
+        if (log_topo || log_status_now) {
+            snapshot_fill(&snap);
+        }
+
+        xSemaphoreGive(peer_mutex);
+        /* --- unlocked section: logging and radio I/O --- */
+
+        log_leaves(&snap);
+
+        if (log_topo) {
+            log_topology(&snap);
+        }
+
+        if (send_hb) {
+            esp_now_send(broadcast_mac, (uint8_t *)&pkt, sizeof(pkt));
+            last_hb_ms = now_ms;
+        }
+
+        if (log_status_now) {
+            log_status(&snap);
             last_status_ms = now_ms;
         }
 
