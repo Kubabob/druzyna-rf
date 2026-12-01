@@ -1,0 +1,75 @@
+# ESP32 mesh CSI firmware
+
+One firmware for every node. Nodes find each other over ESP-NOW and agree on a coordinator (the lowest MAC). The coordinator sends sounding frames. Every other node captures CSI from those frames, then calibrates and detects EMPTY / STILL / MOVING on the device. One node, chosen with an NVS flag, is the gateway: it collects the results and prints the room state on its UART.
+
+Target: classic ESP32 (tested design: ESP32-D0WD-V3 DevKit), ESP-IDF v5.4.
+
+## Build and flash
+
+```bash
+./build.sh                     # Docker espressif/idf:v5.4, output in build/
+./flash.sh /dev/ttyUSB0        # flash one board
+./build.sh menuconfig          # "CSI mesh" menu: channel, sounding rate, raw dump, detection tunables
+```
+
+All nodes must run the same build: the wire format is versioned (`PROTO_VERSION` in `main/proto.h`), and nodes drop packets from other versions.
+
+## Roles
+
+| Role | Chosen by | Does |
+|---|---|---|
+| Coordinator / sounder | Lowest MAC in the mesh, automatic | Broadcasts `MSG_SOUND` at `CONFIG_SOUND_RATE_HZ` (100 Hz), HT20 MCS0 |
+| Receiver | Every other node | Captures CSI from the coordinator only, runs calibration and detection, sends `MSG_RESULT` to the gateway every second |
+| Gateway | NVS flag (`gw on` on its console) | Also a receiver or the sounder. Collects results and prints `#J:` JSON lines once per second |
+
+When the coordinator changes, receivers switch their CSI filter to the new one and load the calibration stored for it. Calibration describes one TX->RX link, so it is stored in NVS per transmitter MAC. A transmitter with no stored calibration reports `UNCALIBRATED`.
+
+Limits: full mesh only (no forwarding), at most 8 peers, 2.4 GHz channel fixed at build time.
+
+## Console (UART, 921600 baud)
+
+On any node: `status`, `gw on|off`, `help`. On the gateway also:
+
+```
+calib empty [s]     # leave the room
+calib still [s]     # sit still
+calib walk [s]      # walk around
+calib finish        # compute thresholds, every receiver stores them in NVS
+calib abort | calib clear
+recal [s]           # refresh the empty-room reference only
+```
+
+`csi_host/gateway.py PORT calib` runs the three phases with prompts. `gateway.py PORT` prints the room state.
+
+Gateway output, one line per second:
+
+```
+#J:{"t":..,"ev":"state","tx":"..","state":"MOVING","nodes":[{"rx":"..","state":"MOVING","pr":1.40,"mr":2.10,"n":188,"rssi":-52,"cal":1,"mu":1}]}
+```
+
+`pr` and `mr` are the presence and motion features divided by their thresholds. A value above 1 means detected. The room is present if any receiver is STILL or MOVING, and moving if any receiver is MOVING.
+
+## Signal processing
+
+`main/csi_dsp.c` is pure C and ports `csi_host/csi.py` / `detector.py`:
+
+- Features over 2 s windows: `ref_dist` (presence), `norm_std` and `dphase_std` (motion).
+- Calibration: mask, reference and thresholds as in `detector.py calibrate`. The device does it in one pass: the mask comes from the first quarter of the empty phase, the reference from the second quarter, and the empty-room windows from the second half.
+- Detection: 1 s ticks, smoothing over 3 windows, hysteresis (enter above 1.0, leave below 0.85).
+
+`test_host/` builds the same file on the PC, replays `.csilog` recordings through it and compares the result with a numpy implementation of the same algorithm:
+
+```bash
+make -C test_host
+test_host/dsp_replay DATA_DIR RX_MAC > c.txt
+python test_host/dsp_ref.py DATA_DIR RX_MAC > py.txt   # needs numpy
+python test_host/compare.py c.txt py.txt
+```
+
+`DATA_DIR` holds `empty.csilog`, `still.csilog` and `walk.csilog` from `csi_host/record.py`.
+
+## Raw CSI
+
+With `CONFIG_CSI_RAW_DUMP=y` every receiver also streams `#C:` lines in the `csi_node` format, so `csi_host/monitor.py`, `record.py` and `analyze.py` work on mesh nodes.
+
+`csi_node/` is the earlier fixed-role TX/RX firmware, kept as a reference.

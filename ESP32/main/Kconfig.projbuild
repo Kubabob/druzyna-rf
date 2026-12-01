@@ -1,0 +1,63 @@
+menu "CSI mesh"
+
+    config CSI_CHANNEL
+        int "WiFi channel"
+        range 1 13
+        default 6
+
+    config SOUND_RATE_HZ
+        int "Coordinator sounding rate (Hz)"
+        range 10 120
+        default 100
+        help
+            The DSP keeps at most 128 frames per 1 s block, so stay below that.
+
+    config CSI_RX_QUEUE_LEN
+        int "CSI frame queue length"
+        range 4 128
+        default 32
+
+    config CSI_STATS_INTERVAL_S
+        int "Stats log interval (s)"
+        range 1 60
+        default 5
+
+    config CSI_PROMISCUOUS
+        bool "Enable promiscuous mode (management frames) for CSI capture"
+        default y
+
+    config CSI_RAW_DUMP
+        bool "Also stream raw CSI as '#C:' base64 lines (for csi_host tools)"
+        default n
+
+    config ROLE_HOLDOFF_MS
+        int "Ignore CSI for this long after the transmitter changes (ms)"
+        range 0 10000
+        default 2000
+
+    config DETECT_SMOOTH
+        int "Detection smoothing (windows averaged)"
+        range 1 10
+        default 3
+
+    config DETECT_HYST_EXIT_PCT
+        int "Detection exit threshold (% of the enter threshold)"
+        range 50 100
+        default 85
+
+    config CAL_MOTION_MARGIN_PCT
+        int "Motion threshold floor (% of empty-room p95)"
+        range 100 300
+        default 130
+
+    config CAL_DEFAULT_S
+        int "Default calibration phase duration (s)"
+        range 8 600
+        default 60
+
+    config GATEWAY_STALE_MS
+        int "Gateway drops node results older than this (ms)"
+        range 1000 30000
+        default 3000
+
+endmenu

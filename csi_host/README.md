@@ -1,6 +1,6 @@
 # csi_host
 
-Python tools that read CSI from `ESP32/csi_node` RX boards over USB serial. Requires Python 3 with `numpy` and `pyserial` (`requirements.txt`). Serial ports need read/write access (`dialout` group).
+Python tools that read CSI from `ESP32/csi_node` RX boards (or mesh nodes built with `CONFIG_CSI_RAW_DUMP`) over USB serial. Requires Python 3 with `numpy` and `pyserial` (`requirements.txt`). Serial ports need read/write access (`dialout` group).
 
 | Script | Purpose |
 |---|---|
@@ -10,6 +10,7 @@ Python tools that read CSI from `ESP32/csi_node` RX boards over USB serial. Requ
 | `analyze.py DIR` | Compares features of all phases in `DIR` against `empty.csilog`, prints medians and AUC |
 | `detector.py calibrate DIR` | Builds `calib.json` from `empty`, `still`, `walk` recordings |
 | `detector.py live PORT...` | Prints EMPTY / STILL / MOVING every second (`--recal N`, `--dump FILE`) |
+| `gateway.py PORT [watch\|calib\|recal\|send]` | Mesh firmware (`ESP32/`): room state from the gateway node, guided on-device calibration |
 
 Opening a port resets the board (DTR/RTS), so only one tool can use the RX boards at a time.
 
