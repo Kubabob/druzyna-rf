@@ -10,7 +10,7 @@ Pierwszym pomysłem był **system monitorowania dobrostanu osób starszych**. By
 
 System pozwalałby na śledzenie położenia osoby w budynku i wykrywanie przemieszczania się między pomieszczeniami. Na tej podstawie możnaby definiować powiadomienia. Np. osoba starsza nie wstała z łóżka do 10, co może oznaczać niebezpieczną sytuację -> system wysyła powiadomienie.
 
-### minimalne założenia
+### Minimalne założenia
 
 - wykrywanie obecności w pomieszczeniach
 - wykrywanie przemieszczania się między pomieszczeniami, logowanie kolejności
@@ -19,3 +19,9 @@ System pozwalałby na śledzenie położenia osoby w budynku i wykrywanie przemi
 - możliwość integracji węzła ruchomego, dla poprawienia dokładności lokalizacji
 - dynamiczna rekonfiguracja sieci węzłów (mesh)
 - zbadanie możliwości integracji posiadanych urządzeń IoT do sieci (np. smart termostaty)
+
+## 1322
+
+### Health check węzłów
+
+Przetestowano 3 węzły ESP z zastosowaniem biblioteki ESP_CSI. Potwierdzono działanie, odebrano surowe dane CSI ze wszystkich 3 urządzeń. Jeszcze nie wiadomo jak interpretować surowe dane. Rozważamy skorzystanie z projektu RuView (licencja MIT) jako podstawy naszego rozwiązania.
