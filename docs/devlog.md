@@ -14,8 +14,8 @@ System pozwalałby na śledzenie położenia osoby w budynku i wykrywanie przemi
 
 - wykrywanie obecności w pomieszczeniach
 - wykrywanie przemieszczania się między pomieszczeniami, logowanie kolejności
-- wykrywanie ruchu wewnątrz pomomieszczeń
-- wysyłanie powiadomień push do zdefiniowanych kontaktów w przypadku braku aktywności osoby monitorowanej, nie pojawinania się w danym pomieszczeniu w określonym czasie, zbyt długie przebywanie w danym pomieszczeniu
+- wykrywanie ruchu wewnątrz pomieszczeń
+- wysyłanie powiadomień push do zdefiniowanych kontaktów w przypadku braku aktywności osoby monitorowanej, nie pojawienia się w danym pomieszczeniu w określonym czasie, zbyt długie przebywanie w danym pomieszczeniu
 - możliwość integracji węzła ruchomego, dla poprawienia dokładności lokalizacji
 - dynamiczna rekonfiguracja sieci węzłów (mesh)
 - zbadanie możliwości integracji posiadanych urządzeń IoT do sieci (np. smart termostaty)
