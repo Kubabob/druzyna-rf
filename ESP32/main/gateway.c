@@ -226,6 +226,17 @@ static void handle_line(char *line)
             calib_cmd_start((uint32_t)s);
             return;
         }
+        if (strcmp(argv[1], "phase") == 0 && argc >= 3) {
+            for (int p = 0; p < DSP_PHASE_COUNT; p++) {
+                if (strcmp(argv[2], phases[p]) == 0) {
+                    calib_cmd_phase((uint8_t)p);
+                    return;
+                }
+            }
+            printf("phase must be empty, still or walk\n");
+            return;
+        }
+        /* Keep the short form too: 'calib empty' == 'calib phase empty'. */
         for (int p = 0; p < DSP_PHASE_COUNT; p++) {
             if (strcmp(argv[1], phases[p]) == 0) {
                 calib_cmd_phase((uint8_t)p);
