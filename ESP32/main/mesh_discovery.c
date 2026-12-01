@@ -6,6 +6,7 @@
 #include "freertos/semphr.h"
 #include "esp_system.h"
 #include "esp_wifi.h"
+#include "esp_wifi_default.h"
 #include "esp_event.h"
 #include "esp_log.h"
 #include "nvs_flash.h"
@@ -507,6 +508,11 @@ esp_err_t mesh_discovery_start(bool is_gateway)
 
     MESH_CHECK(esp_netif_init());
     MESH_CHECK(esp_event_loop_create_default());
+#if CONFIG_UPLINK_ENABLE
+    if (is_gateway && esp_netif_create_default_wifi_sta() == NULL) {
+        return ESP_FAIL;
+    }
+#endif
 
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     MESH_CHECK(esp_wifi_init(&cfg));

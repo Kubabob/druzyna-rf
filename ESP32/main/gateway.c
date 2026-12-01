@@ -139,15 +139,26 @@ static void print_report(const report_item_t *it)
     printf("}\n");
 }
 
-static void print_state(void)
+const char *gateway_room_name(gw_room_t r)
 {
-    node_entry_t nodes[MAX_NODES];
+    switch (r) {
+    case GW_ROOM_EMPTY:       return "EMPTY";
+    case GW_ROOM_STILL:       return "STILL";
+    case GW_ROOM_MOVING:      return "MOVING";
+    case GW_ROOM_CALIBRATING: return "CALIBRATING";
+    default:                  return "UNKNOWN";
+    }
+}
+
+/* Copies the node table and merges it into one room state. Stale entries come
+ * back with used == false. Priority: CALIBRATING > UNKNOWN > MOVING > STILL > EMPTY. */
+static gw_room_t snapshot_state(node_entry_t nodes[MAX_NODES], uint8_t tx[6])
+{
     int64_t t = now_ms();
     portENTER_CRITICAL(&s_mux);
-    memcpy(nodes, s_nodes, sizeof(nodes));
+    memcpy(nodes, s_nodes, sizeof(node_entry_t) * MAX_NODES);
     portEXIT_CRITICAL(&s_mux);
 
-    uint8_t tx[6];
     mesh_coordinator(tx);
 
     bool any_live = false, any_cal = false, present = false, moving = false;
@@ -174,10 +185,57 @@ static void print_state(void)
             break;
         }
     }
-    const char *room = any_cal ? "CALIBRATING"
-                       : !any_live ? "UNKNOWN"
-                       : moving ? "MOVING"
-                       : present ? "STILL" : "EMPTY";
+    return any_cal ? GW_ROOM_CALIBRATING
+           : !any_live ? GW_ROOM_UNKNOWN
+           : moving ? GW_ROOM_MOVING
+           : present ? GW_ROOM_STILL : GW_ROOM_EMPTY;
+}
+
+gw_room_t gateway_room_state(void)
+{
+    node_entry_t nodes[MAX_NODES];
+    uint8_t tx[6];
+    return snapshot_state(nodes, tx);
+}
+
+int gateway_state_json(char *buf, size_t len)
+{
+    node_entry_t nodes[MAX_NODES];
+    uint8_t tx[6];
+    gw_room_t room = snapshot_state(nodes, tx);
+
+    int n = snprintf(buf, len, "{\"t\":%lld,\"ev\":\"state\",\"tx\":\"" MACSTR "\",\"state\":\"%s\",\"nodes\":[",
+                     (long long)now_ms(), MAC2STR(tx), gateway_room_name(room));
+    bool first = true;
+    for (int i = 0; i < MAX_NODES; i++) {
+        if (!nodes[i].used) {
+            continue;
+        }
+        if (n < 0 || (size_t)n >= len) {
+            return -1;
+        }
+        const msg_result_t *r = &nodes[i].r;
+        n += snprintf(buf + n, len - n,
+                      "%s{\"rx\":\"" MACSTR "\",\"tx\":\"" MACSTR "\",\"state\":\"%s\",\"pr\":%.2f,\"mr\":%.2f,"
+                      "\"n\":%u,\"rssi\":%d,\"cal\":%d,\"mu\":%d}",
+                      first ? "" : ",", MAC2STR(nodes[i].mac), MAC2STR(r->tx_mac),
+                      dsp_state_name((dsp_state_t)r->state), r->pr_q8 / 256.0f, r->mr_q8 / 256.0f, r->n_frames,
+                      r->rssi, !!(r->flags & RESULT_FLAG_CALIBRATED), !!(r->flags & RESULT_FLAG_MOTION_USE));
+        first = false;
+    }
+    if (n < 0 || (size_t)n >= len) {
+        return -1;
+    }
+    n += snprintf(buf + n, len - n, "]}");
+    return ((size_t)n >= len) ? -1 : n;
+}
+
+static void print_state(void)
+{
+    node_entry_t nodes[MAX_NODES];
+    uint8_t tx[6];
+    int64_t t = now_ms();
+    const char *room = gateway_room_name(snapshot_state(nodes, tx));
 
     printf(JSON_PREFIX "{\"t\":%lld,\"ev\":\"state\",\"tx\":\"" MACSTR "\",\"state\":\"%s\",\"nodes\":[",
            (long long)t, MAC2STR(tx), room);
