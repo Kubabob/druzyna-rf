@@ -1,0 +1,316 @@
+--- /dev/null
++++ b/firmware/esp32-csi-node/main/offline_link.c
+@@ -0,0 +1,107 @@
++#include "offline_link.h"
++
++#include <string.h>
++#include "freertos/FreeRTOS.h"
++#include "freertos/task.h"
++#include "esp_wifi.h"
++#include "esp_now.h"
++#include "esp_netif.h"
++#include "esp_event.h"
++#include "esp_log.h"
++#include "esp_timer.h"
++#include "sdkconfig.h"
++#include "nvs_config.h"
++
++static const char *TAG = "offline_link";
++
++static uint8_t offline_channel(void)
++{
++    if (g_nvs_config.csi_channel > 0) {
++        return g_nvs_config.csi_channel;
++    }
++    return (uint8_t)CONFIG_CSI_WIFI_CHANNEL;
++}
++
++void offline_wifi_init(void)
++{
++    ESP_ERROR_CHECK(esp_netif_init());
++    ESP_ERROR_CHECK(esp_event_loop_create_default());
++    esp_netif_create_default_wifi_sta();
++
++    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
++    ESP_ERROR_CHECK(esp_wifi_init(&cfg));
++    ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
++    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
++    ESP_ERROR_CHECK(esp_wifi_start());
++    esp_wifi_set_ps(WIFI_PS_NONE);
++
++    uint8_t ch = offline_channel();
++    ESP_ERROR_CHECK(esp_wifi_set_channel(ch, WIFI_SECOND_CHAN_NONE));
++
++    uint8_t mac[6];
++    esp_wifi_get_mac(WIFI_IF_STA, mac);
++    ESP_LOGI(TAG, "offline role %d: no AP join, channel %u, mac %02x:%02x:%02x:%02x:%02x:%02x",
++             CONFIG_RV_OFFLINE_ROLE, (unsigned)ch,
++             mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
++}
++
++void offline_tx_run(void)
++{
++    static const uint8_t bcast[6] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
++
++    ESP_ERROR_CHECK(esp_now_init());
++
++    esp_now_peer_info_t peer = {0};
++    memcpy(peer.peer_addr, bcast, 6);
++    peer.channel = 0;
++    peer.ifidx = WIFI_IF_STA;
++    peer.encrypt = false;
++    ESP_ERROR_CHECK(esp_now_add_peer(&peer));
++
++    esp_now_rate_config_t rate = {
++        .phymode = WIFI_PHY_MODE_HT20,
++        .rate = WIFI_PHY_RATE_MCS0_LGI,
++        .ersu = false,
++        .dcm = false,
++    };
++    esp_err_t r = esp_now_set_peer_rate_config(bcast, &rate);
++    if (r != ESP_OK) {
++        ESP_LOGW(TAG, "esp_now_set_peer_rate_config failed: %s", esp_err_to_name(r));
++    }
++
++    const int64_t period_us = 1000000 / CONFIG_RV_TX_RATE_HZ;
++    ESP_LOGI(TAG, "TX beacon: ESP-NOW broadcast HT20 MCS0 at %d Hz", CONFIG_RV_TX_RATE_HZ);
++
++    struct {
++        uint32_t magic;
++        uint32_t seq;
++        int64_t t_us;
++        uint8_t pad[16];
++    } __attribute__((packed)) payload = { .magic = 0x52565458u };
++
++    uint32_t fails = 0;
++    int64_t next = esp_timer_get_time();
++    int64_t last_log = next;
++    for (;;) {
++        payload.seq++;
++        payload.t_us = esp_timer_get_time();
++        if (esp_now_send(bcast, (const uint8_t *)&payload, sizeof(payload)) != ESP_OK) {
++            fails++;
++        }
++
++        int64_t now = esp_timer_get_time();
++        if (now - last_log >= 5000000) {
++            ESP_LOGI(TAG, "TX seq=%lu fails=%lu", (unsigned long)payload.seq, (unsigned long)fails);
++            last_log = now;
++        }
++
++        next += period_us;
++        int64_t wait_us = next - esp_timer_get_time();
++        if (wait_us < 0) {
++            next = esp_timer_get_time();
++            wait_us = 0;
++        }
++        TickType_t ticks = pdMS_TO_TICKS(wait_us / 1000);
++        vTaskDelay(ticks > 0 ? ticks : 1);
++    }
++}
+--- /dev/null
++++ b/firmware/esp32-csi-node/main/offline_link.h
+@@ -0,0 +1,8 @@
++#ifndef OFFLINE_LINK_H
++#define OFFLINE_LINK_H
++
++void offline_wifi_init(void);
++
++void offline_tx_run(void);
++
++#endif
+--- a/firmware/esp32-csi-node/main/stream_sender.c
++++ b/firmware/esp32-csi-node/main/stream_sender.c
+@@ -43,8 +43,115 @@
+  * not "received by the server". */
+ static int64_t s_last_success_us = 0;
+ 
++
++#if CONFIG_RV_OFFLINE_ROLE == 2
++#include <stdio.h>
++#include "freertos/FreeRTOS.h"
++#include "freertos/task.h"
++#include "freertos/semphr.h"
++#include "freertos/message_buffer.h"
++
++#define SERIAL_MB_BYTES   12288
++#define SERIAL_MAX_PKT    1600
++
++static MessageBufferHandle_t s_mb = NULL;
++static SemaphoreHandle_t s_mb_lock = NULL;
++static uint32_t s_serial_dropped = 0;
++
++static size_t b64_encode(const uint8_t *in, size_t len, char *out)
++{
++    static const char tbl[] =
++        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
++    size_t o = 0;
++    size_t i = 0;
++    for (; i + 2 < len; i += 3) {
++        uint32_t v = ((uint32_t)in[i] << 16) | ((uint32_t)in[i + 1] << 8) | in[i + 2];
++        out[o++] = tbl[(v >> 18) & 63];
++        out[o++] = tbl[(v >> 12) & 63];
++        out[o++] = tbl[(v >> 6) & 63];
++        out[o++] = tbl[v & 63];
++    }
++    if (i < len) {
++        uint32_t v = (uint32_t)in[i] << 16;
++        if (i + 1 < len) {
++            v |= (uint32_t)in[i + 1] << 8;
++        }
++        out[o++] = tbl[(v >> 18) & 63];
++        out[o++] = tbl[(v >> 12) & 63];
++        out[o++] = (i + 1 < len) ? tbl[(v >> 6) & 63] : '=';
++        out[o++] = '=';
++    }
++    return o;
++}
++
++static void serial_writer_task(void *arg)
++{
++    static uint8_t pkt[SERIAL_MAX_PKT];
++    static char line[8 + (SERIAL_MAX_PKT / 3 + 1) * 4];
++    for (;;) {
++        size_t n = xMessageBufferReceive(s_mb, pkt, sizeof(pkt), portMAX_DELAY);
++        if (n == 0) {
++            continue;
++        }
++        size_t o = 0;
++        line[o++] = '\n';
++        memcpy(&line[o], "#CSI:", 5);
++        o += 5;
++        o += b64_encode(pkt, n, &line[o]);
++        line[o++] = '\n';
++        fwrite(line, 1, o, stdout);
++        fflush(stdout);
++    }
++}
++
++static int serial_init(void)
++{
++    if (s_mb != NULL) {
++        return 0;
++    }
++    s_mb = xMessageBufferCreate(SERIAL_MB_BYTES);
++    s_mb_lock = xSemaphoreCreateMutex();
++    if (s_mb == NULL || s_mb_lock == NULL) {
++        ESP_LOGE(TAG, "serial sender: allocation failed");
++        return -1;
++    }
++    xTaskCreatePinnedToCore(serial_writer_task, "csi_serial", 4096, NULL, 3, NULL, 0);
++    s_sock = 0;
++    ESP_LOGI(TAG, "Serial sender initialized: #CSI:<base64> lines on console UART (%d baud)",
++             CONFIG_ESP_CONSOLE_UART_BAUDRATE);
++    return 0;
++}
++
++static int serial_send(const uint8_t *data, size_t len)
++{
++    if (s_mb == NULL || len == 0 || len > SERIAL_MAX_PKT) {
++        return -1;
++    }
++    size_t put = 0;
++    if (xSemaphoreTake(s_mb_lock, 0) == pdTRUE) {
++        put = xMessageBufferSend(s_mb, data, len, 0);
++        xSemaphoreGive(s_mb_lock);
++    }
++    if (put == 0) {
++        s_serial_dropped++;
++        if ((s_serial_dropped % 200) == 1) {
++            ESP_LOGW(TAG, "serial sender: buffer full, %lu dropped",
++                     (unsigned long)s_serial_dropped);
++        }
++        return -1;
++    }
++    s_last_success_us = esp_timer_get_time();
++    return (int)len;
++}
++#endif
++
+ static int sender_init_internal(const char *ip, uint16_t port)
+ {
++#if CONFIG_RV_OFFLINE_ROLE == 2
++    (void)ip;
++    (void)port;
++    return serial_init();
++#endif
+     s_sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+     if (s_sock < 0) {
+         ESP_LOGE(TAG, "Failed to create socket: errno %d", errno);
+@@ -78,6 +185,9 @@
+ 
+ int stream_sender_send(const uint8_t *data, size_t len)
+ {
++#if CONFIG_RV_OFFLINE_ROLE == 2
++    return serial_send(data, len);
++#endif
+     if (s_sock < 0) {
+         return -1;
+     }
+@@ -130,6 +240,9 @@
+ 
+ int stream_sender_send_priority(const uint8_t *data, size_t len)
+ {
++#if CONFIG_RV_OFFLINE_ROLE == 2
++    return serial_send(data, len);
++#endif
+     if (s_sock < 0) {
+         return -1;
+     }
+--- a/firmware/esp32-csi-node/main/main.c
++++ b/firmware/esp32-csi-node/main/main.c
+@@ -45,6 +45,7 @@
+ #include "c6_sync_espnow.h"        /* ADR-110 D1 workaround: ESP-NOW sync */
+ #include "c6_softap_he.h"          /* ADR-110 B1/B2: HE/TWT soft-AP (no-op when disabled) */
+ #include "node_mdns.h"             /* LAN discovery of this node */
++#include "offline_link.h"
+ #ifdef CONFIG_CSI_MOCK_ENABLED
+ #include "mock_csi.h"
+ #endif
+@@ -468,7 +469,14 @@
+ 
+     /* Initialize WiFi STA (skip entirely under QEMU mock — no RF hardware) */
+ #ifndef CONFIG_CSI_MOCK_SKIP_WIFI_CONNECT
++#if CONFIG_RV_OFFLINE_ROLE == 1
++    offline_wifi_init();
++    offline_tx_run();
++#elif CONFIG_RV_OFFLINE_ROLE == 2
++    offline_wifi_init();
++#else
+     wifi_init_sta();
++#endif
+ #else
+     ESP_LOGI(TAG, "Mock CSI mode: skipping WiFi init (CONFIG_CSI_MOCK_SKIP_WIFI_CONNECT)");
+ #endif
+--- a/firmware/esp32-csi-node/main/Kconfig.projbuild
++++ b/firmware/esp32-csi-node/main/Kconfig.projbuild
+@@ -1,5 +1,20 @@
+ menu "CSI Node Configuration"
+ 
++    config RV_OFFLINE_ROLE
++        int "Offline role (0=normal WiFi/UDP, 1=TX beacon, 2=RX over USB serial)"
++        default 0
++        range 0 2
++        help
++            1: never joins WiFi; broadcasts ESP-NOW frames at RV_TX_RATE_HZ on
++               CSI_WIFI_CHANNEL (or the NVS channel override) as a CSI source.
++            2: never joins WiFi; captures CSI on that channel and writes every
++               stream_sender packet to the console UART as "#CSI:<base64>" lines.
++
++    config RV_TX_RATE_HZ
++        int "Offline TX beacon rate (Hz)"
++        default 100
++        range 1 500
++
+     config C5_STATUS_LED_GPIO
+         int "ESP32-C5 addressable status LED GPIO (-1 disables)"
+         depends on IDF_TARGET_ESP32C5
+--- a/firmware/esp32-csi-node/main/CMakeLists.txt
++++ b/firmware/esp32-csi-node/main/CMakeLists.txt
+@@ -1,5 +1,5 @@
+ set(SRCS
+-    "main.c" "csi_collector.c" "config_api.c" "config_rules.c" "node_log.c"
++    "main.c" "offline_link.c" "csi_collector.c" "config_api.c" "config_rules.c" "node_log.c"
+     "thermal.c" "stream_sender.c" "nvs_config.c"
+     "serial_onboarding.c" "serial_onboarding_protocol.c"
+     "edge_processing.c" "ota_update.c" "ota_health.c" "power_mgmt.c"
