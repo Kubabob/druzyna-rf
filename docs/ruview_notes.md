@@ -6,3 +6,9 @@ Nasz chip: ESP32-D0WD-V3 (revision v3.1)
 Niby niekompatybilny ale patrzymy co da sie zrobic
 
 FLash Size defaultowo jest pod 8MB ale sa przygotowane csv z partycjami pod mniejsze flash size
+
+Przy tych zmianach udało się sflashować kod na naszą ESP
+
+
+W menuconfigu ustawia się SSID i hasło do łączenia się z siecią
+
