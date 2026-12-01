@@ -22,6 +22,7 @@
 #define PEER_TIMEOUT_MS         1200
 #define STATUS_LOG_INTERVAL_MS  2000
 #define LOOP_TICK_MS            50
+#define EVICT_MIN_RSSI          (-85)   /* do not evict a live peer for a weaker newcomer */
 
 #define MESH_CHECK(x) do {                    \
         esp_err_t err_ = (x);                 \
@@ -57,13 +58,14 @@ static SemaphoreHandle_t peer_mutex;
 typedef enum {
     PEER_UPDATED = 0,
     PEER_ADDED,
-    PEER_DROPPED,   /* table full, message had no room */
+    PEER_EVICTED,   /* table was full, least recently heard peer was dropped */
+    PEER_DROPPED,   /* table full and the newcomer is not worth an eviction */
 } peer_evt_t;
 
 /* Must be called with peer_mutex held. Never logs: the caller does that
  * after releasing the mutex so the Wi-Fi RX path is not blocked on the
  * UART. */
-static peer_evt_t upsert_peer(const uint8_t *mac, int8_t rssi)
+static peer_evt_t upsert_peer(const uint8_t *mac, int8_t rssi, uint8_t evicted_mac[6])
 {
     int64_t now_ms = esp_timer_get_time() / 1000;
     int free_idx = -1;
@@ -79,8 +81,24 @@ static peer_evt_t upsert_peer(const uint8_t *mac, int8_t rssi)
         }
     }
 
+    peer_evt_t evt = PEER_ADDED;
+
     if (free_idx == -1) {
-        return PEER_DROPPED;
+        /* Table full: drop the peer we have not heard from for the longest
+         * time. If every slot is still fresh and the newcomer is weak,
+         * prefer the established links instead. */
+        free_idx = 0;
+        for (int i = 1; i < MAX_PEERS; i++) {
+            if (peers[i].last_seen_ms < peers[free_idx].last_seen_ms) {
+                free_idx = i;
+            }
+        }
+        if ((now_ms - peers[free_idx].last_seen_ms <= PEER_TIMEOUT_MS) &&
+            rssi < EVICT_MIN_RSSI) {
+            return PEER_DROPPED;
+        }
+        memcpy(evicted_mac, peers[free_idx].mac, 6);
+        evt = PEER_EVICTED;
     }
 
     peers[free_idx].active = true;
@@ -88,7 +106,7 @@ static peer_evt_t upsert_peer(const uint8_t *mac, int8_t rssi)
     peers[free_idx].last_seen_ms = now_ms;
     peers[free_idx].rssi = rssi;
     topology_dirty = true;
-    return PEER_ADDED;
+    return evt;
 }
 
 static void espnow_recv_cb(const esp_now_recv_info_t *recv_info, const uint8_t *data, int len)
@@ -110,10 +128,11 @@ static void espnow_recv_cb(const esp_now_recv_info_t *recv_info, const uint8_t *
     }
 
     int8_t rssi = (recv_info->rx_ctrl != NULL) ? recv_info->rx_ctrl->rssi : 0;
+    uint8_t evicted_mac[6] = {0};
     peer_evt_t evt;
 
     xSemaphoreTake(peer_mutex, portMAX_DELAY);
-    evt = upsert_peer(src_mac, rssi);
+    evt = upsert_peer(src_mac, rssi, evicted_mac);
     if (!is_coordinator && memcmp(src_mac, coord_mac, 6) == 0 && pkt->epoch > current_epoch) {
         current_epoch = pkt->epoch;
     }
@@ -121,6 +140,11 @@ static void espnow_recv_cb(const esp_now_recv_info_t *recv_info, const uint8_t *
 
     if (evt == PEER_ADDED) {
         ESP_LOGI(TAG, "[JOIN] New node detected: " MACSTR " (RSSI: %d dBm)", MAC2STR(src_mac), rssi);
+    } else if (evt == PEER_EVICTED) {
+        ESP_LOGW(TAG, "[EVICT] Peer table full, dropping " MACSTR, MAC2STR(evicted_mac));
+        ESP_LOGI(TAG, "[JOIN] New node detected: " MACSTR " (RSSI: %d dBm)", MAC2STR(src_mac), rssi);
+    } else if (evt == PEER_DROPPED) {
+        ESP_LOGD(TAG, "[FULL] Ignoring " MACSTR " (RSSI: %d dBm)", MAC2STR(src_mac), rssi);
     }
 }
 
