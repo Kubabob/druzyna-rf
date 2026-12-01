@@ -1,24 +1,20 @@
-#include <stdio.h>
-#include "driver/gpio.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
+#include "ap.h"
+
+#include "esp_err.h"
+#include "esp_log.h"
+#include "nvs_flash.h"
+
+static const char *TAG = "main";
 
 void app_main(void)
 {
-    gpio_config_t conf = {
-        .intr_type = GPIO_INTR_DISABLE,
-        .pin_bit_mask = (2 << 1ULL),
-        .mode = GPIO_MODE_OUTPUT,
-        .pull_down_en = GPIO_PULLDOWN_DISABLE,
-        .pull_up_en = GPIO_PULLUP_DISABLE,
-    };
-    gpio_config(&conf);
-
-    while(1)
-    {
-        gpio_set_level(2, 1);
-        vTaskDelay(pdMS_TO_TICKS(500));
-        gpio_set_level(2, 0);
-        vTaskDelay(pdMS_TO_TICKS(500));
+    esp_err_t ret = nvs_flash_init();
+    if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_ERROR_CHECK(nvs_flash_erase());
+        ret = nvs_flash_init();
     }
+    ESP_ERROR_CHECK(ret);
+
+    ESP_ERROR_CHECK(wifi_ap_init());
+    ESP_LOGI(TAG, "Mock AP ready");
 }
