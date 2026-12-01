@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CSI Mesh Dev</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <div class="brand">CSI mesh <span class="muted">dev</span></div>
+  <div class="src"><span id="conn" class="dot"></span><span id="srcText" class="muted">connecting…</span></div>
+  <div id="room" class="pill state-UNKNOWN">UNKNOWN</div>
+  <div class="spacer"></div>
+  <form id="markerForm" class="inline">
+    <input id="markerText" placeholder="marker (e.g. walked in)" autocomplete="off">
+    <button type="submit">Mark</button>
+  </form>
+  <input id="recName" class="narrow" placeholder="session name" autocomplete="off">
+  <button id="recBtn" class="rec">● Record</button>
+</header>
+
+<nav id="tabs">
+  <button data-tab="sensing" class="active">Sensing</button>
+  <button data-tab="mesh">Mesh</button>
+  <button data-tab="control">Control</button>
+  <button data-tab="logs">Logs <span id="logBadge" class="badge" hidden></span></button>
+  <button data-tab="settings">Settings</button>
+</nav>
+
+<main>
+  <section id="tab-sensing" class="tab active">
+    <div class="toolbar">
+      <label>Window <select id="win">
+        <option value="60">1 min</option><option value="180" selected>3 min</option>
+        <option value="600">10 min</option></select></label>
+      <span class="muted" id="sensingInfo"></span>
+    </div>
+    <div id="links" class="cards"></div>
+    <p id="noLinks" class="empty">No results yet. The gateway prints one state line per second once receivers report.</p>
+  </section>
+
+  <section id="tab-mesh" class="tab">
+    <div class="grid2">
+      <div class="panel">
+        <h3>Topology <span class="muted small">(gateway's view)</span></h3>
+        <dl class="kv" id="topo"></dl>
+        <svg id="topoSvg" viewBox="0 0 400 260" role="img" aria-label="Mesh topology"></svg>
+      </div>
+      <div class="panel">
+        <h3>Events</h3>
+        <ul id="timeline" class="timeline"></ul>
+      </div>
+    </div>
+    <div class="panel">
+      <h3>Nodes</h3>
+      <table class="tbl">
+        <thead><tr><th>MAC</th><th>Alias</th><th>Role</th><th>Link RSSI</th><th>Result</th><th>Last seen</th><th>Health</th></tr></thead>
+        <tbody id="nodes"></tbody>
+      </table>
+      <p class="muted small">Health (heap, csi/s, dropped) is only known for the node on the source today. Remote telemetry arrives with the UDP transport.</p>
+    </div>
+  </section>
+
+  <section id="tab-control" class="tab">
+    <div class="grid2">
+      <div class="panel">
+        <h3>Calibration wizard</h3>
+        <div class="row">
+          <label>Duration <input id="calDur" type="number" min="4" value="60" class="num"> s</label>
+          <label>Delay <input id="calDelay" type="number" min="0" value="10" class="num"> s</label>
+        </div>
+        <ol id="calSteps" class="steps"></ol>
+        <div id="calStatus" class="calstatus"></div>
+        <div class="row">
+          <button id="calNext" class="primary">Start empty</button>
+          <button id="calAbort" class="danger">Abort</button>
+          <button id="calReset">Reset wizard</button>
+        </div>
+      </div>
+      <div class="panel">
+        <h3>Commands</h3>
+        <div class="row">
+          <button data-cmd="status">status</button>
+          <button data-cmd="help">help</button>
+          <label>recal <input id="recalS" type="number" min="4" value="60" class="num"> s</label>
+          <button id="recalBtn">Recal (room empty)</button>
+        </div>
+        <div class="row">
+          <button data-cmd="calib clear" data-confirm="Clear calibration on all receivers? Thresholds stored in NVS are erased.">calib clear</button>
+          <button data-cmd="gw on" data-confirm="Make the source node a gateway? It reboots.">gw on</button>
+          <button data-cmd="gw off" data-confirm="Remove gateway role from the source node? It reboots and the dashboard loses results.">gw off</button>
+        </div>
+        <form id="rawForm" class="row">
+          <input id="rawCmd" placeholder="raw console command" autocomplete="off" class="grow">
+          <button type="submit">Send</button>
+        </form>
+        <div id="console" class="console"></div>
+      </div>
+    </div>
+    <div class="panel">
+      <h3>Calibration reports</h3>
+      <table class="tbl">
+        <thead><tr><th>Time</th><th>RX</th><th>Event</th><th>Phase</th><th>Status</th><th>Win</th><th>Active SC</th><th>p_thr</th><th>p_lo / p_hi</th><th>Motion feat</th><th>m_thr</th><th>AUC</th><th>Use</th></tr></thead>
+        <tbody id="calTable"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="tab-logs" class="tab">
+    <div class="toolbar">
+      <label>Level <select id="logLevel">
+        <option value="V">all</option><option value="I" selected>info+</option>
+        <option value="W">warn+</option><option value="E">error</option></select></label>
+      <label>Tag <select id="logTag"><option value="">all</option></select></label>
+      <input id="logSearch" placeholder="search" class="grow" autocomplete="off">
+      <label><input type="checkbox" id="logHideHb"> hide heartbeat</label>
+      <button id="logPause">Pause</button>
+      <button id="logClear">Clear</button>
+    </div>
+    <div id="logs" class="logs"></div>
+  </section>
+
+  <section id="tab-settings" class="tab">
+    <div class="grid2">
+      <form id="settingsForm" class="panel">
+        <h3>Source</h3>
+        <label class="field">Type <select name="source">
+          <option value="serial">Serial (gateway on USB)</option>
+          <option value="udp">UDP (gateway over WiFi)</option>
+          <option value="replay">Replay recording</option>
+          <option value="fake">Simulator</option></select></label>
+        <fieldset data-for="serial">
+          <label class="field">Port <input name="serial_port"></label>
+          <label class="field">Baud <input name="baud" type="number"></label>
+        </fieldset>
+        <fieldset data-for="udp">
+          <label class="field">Listen port <input name="udp_listen" type="number"></label>
+          <label class="field">Command destination IP <input name="udp_dest_ip" placeholder="empty = last sender"></label>
+          <label class="field">Command destination port <input name="udp_dest_port" type="number"></label>
+          <p class="muted small">Provisional: expects the gateway's console lines in UDP datagrams. Will follow the transport once it is merged.</p>
+        </fieldset>
+        <fieldset data-for="replay">
+          <label class="field">File <input name="replay_file" placeholder="recordings/….jsonl"></label>
+          <label class="field">Speed <input name="replay_speed" type="number" step="0.5"></label>
+        </fieldset>
+        <div class="row"><button type="submit" class="primary">Apply &amp; reconnect</button><span id="settingsMsg" class="muted"></span></div>
+      </form>
+      <div class="panel">
+        <h3>Aliases</h3>
+        <p class="muted small">Name nodes by MAC. Edit them in the Mesh tab too.</p>
+        <table class="tbl"><tbody id="aliasTable"></tbody></table>
+        <h3>Recording</h3>
+        <p class="muted small" id="recInfo"></p>
+      </div>
+    </div>
+  </section>
+</main>
+<div id="toast" class="toast" hidden></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

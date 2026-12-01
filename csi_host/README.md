@@ -11,6 +11,7 @@ Python tools that read CSI from `ESP32/csi_node` RX boards (or mesh nodes built 
 | `detector.py calibrate DIR` | Builds `calib.json` from `empty`, `still`, `walk` recordings |
 | `detector.py live PORT...` | Prints EMPTY / STILL / MOVING every second (`--recal N`, `--dump FILE`) |
 | `gateway.py PORT [watch\|calib\|recal\|send]` | Mesh firmware (`ESP32/`): room state from the gateway node, guided on-device calibration |
+| `python -m dashboard` | Browser dev dashboard for the mesh firmware, see below |
 
 Opening a port resets the board (DTR/RTS), so only one tool can use the RX boards at a time.
 
@@ -37,3 +38,28 @@ Computed per RX over 2 s windows on subcarriers whose mean amplitude is above 2:
 Gain normalization divides each frame's amplitudes by their mean, removing per-frame AGC changes.
 
 The detector reports present if any RX's `ref_dist` exceeds its threshold, and moving if an RX whose motion feature separated still from walking with AUC ≥ 0.9 exceeds its motion threshold. Values are averaged over `--smooth` seconds (default 3). Recalibrate after moving any board.
+
+## Dev dashboard
+
+Browser UI that replaces the serial monitor for the mesh firmware. Run it from `csi_host/`, then open http://127.0.0.1:8080/.
+
+```bash
+python -m dashboard --serial /dev/ttyUSB0          # gateway node on USB
+python -m dashboard --udp 5005 --udp-dest IP:PORT  # gateway over WiFi (provisional format)
+python -m dashboard --replay recordings/FILE.jsonl --speed 4
+python -m dashboard --fake                         # simulated gateway, no hardware
+```
+
+Tabs:
+
+- **Sensing**: one card per receiver with state, presence and motion ratios against the 1.0 / 0.85 thresholds, RSSI, and the latest calibration.
+- **Mesh**: topology, nodes with aliases, and join / leave / role events, as seen by the source node.
+- **Control**: guided calibration, recal, raw console commands, and calibration reports.
+- **Logs**: firmware log with level, tag and text filters.
+- **Settings**: source type, serial port, UDP listen port and command destination, aliases.
+
+The header records sessions to `recordings/*.jsonl` and adds markers. Settings and aliases are saved in `dashboard/config.json`.
+
+The server needs only `requirements.txt` (no web framework). It binds to localhost by default because it can send commands to the mesh. Do not use `--host 0.0.0.0` on untrusted networks.
+
+UDP mode expects the gateway's console lines inside datagrams and sends commands as text lines. It will change to match the ESP-NOW + UDP transport when that is merged.
