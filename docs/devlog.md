@@ -25,3 +25,15 @@ System pozwalałby na śledzenie położenia osoby w budynku i wykrywanie przemi
 ### Health check węzłów
 
 Przetestowano 3 węzły ESP z zastosowaniem biblioteki ESP_CSI. Potwierdzono działanie, odebrano surowe dane CSI ze wszystkich 3 urządzeń. Jeszcze nie wiadomo jak interpretować surowe dane. Rozważamy skorzystanie z projektu RuView (licencja MIT) jako podstawy naszego rozwiązania.
+
+## 1423
+
+### Web app
+
+Rozpoczęto prace nad aplikacją webową z dashboardem zdarzeń systemu. APlikacja jest ukierunkowana na urządzenia mobilne. W wersji propotypowej dostęp tylko przez przeglądarkę z potencjałem na aplikację mobilną. Przewiduje się dwa widoki, dla opiekuna i osoby podopiecznej.
+
+## 1445
+
+### Starting point firmware'u
+
+Skonfigurowano wspólny punkt startu dla firmaware'u węzłów. Firmware powstaje z zastosowaniem ESP-IDF v5.4.2.
