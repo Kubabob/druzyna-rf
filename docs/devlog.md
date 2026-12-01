@@ -37,3 +37,9 @@ Rozpoczęto prace nad aplikacją webową z dashboardem zdarzeń systemu. APlikac
 ### Starting point firmware'u
 
 Skonfigurowano wspólny punkt startu dla firmaware'u węzłów. Firmware powstaje z zastosowaniem ESP-IDF v5.4.2.
+
+## 1643
+
+### mesh na ESP NOW
+
+Osiągnięto dynamiczną konfigurację pomiędzy węzłami będącymi w swoim zasięgu. Jeden z węzłów dynamicznie zostaje koordynatorem, reszta pracownikami. Gdy dotychczasowy koordynator zostanie wyłączony, inny węzeł przejmuje jego rolę.
