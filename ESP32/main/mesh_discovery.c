@@ -243,6 +243,7 @@ static void network_task(void *pvParameters)
 {
     int64_t last_hb_ms = 0;
     int64_t last_status_ms = 0;
+    int hb_fail_streak = 0;
     mesh_snapshot_t snap;
 
     while (1) {
@@ -291,8 +292,19 @@ static void network_task(void *pvParameters)
         }
 
         if (send_hb) {
-            esp_now_send(broadcast_mac, (uint8_t *)&pkt, sizeof(pkt));
-            last_hb_ms = now_ms;
+            esp_err_t err = esp_now_send(broadcast_mac, (uint8_t *)&pkt, sizeof(pkt));
+            if (err == ESP_OK) {
+                hb_fail_streak = 0;
+                last_hb_ms = now_ms;
+            } else {
+                /* Leave last_hb_ms alone so the next 50 ms tick retries
+                 * instead of waiting out a whole interval. */
+                int streak = ++hb_fail_streak;
+                if (streak == 1 || (streak % 20) == 0) {
+                    ESP_LOGW(TAG, "Heartbeat send failed (%d in a row): %s",
+                             streak, esp_err_to_name(err));
+                }
+            }
         }
 
         if (log_status_now) {
