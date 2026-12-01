@@ -1,0 +1,41 @@
+menu "CSI node"
+
+    choice CSI_ROLE
+        prompt "Node role"
+        default CSI_ROLE_RX
+
+        config CSI_ROLE_TX
+            bool "TX: broadcast ESP-NOW frames as CSI source"
+
+        config CSI_ROLE_RX
+            bool "RX: capture CSI and stream it over the console UART"
+    endchoice
+
+    config CSI_CHANNEL
+        int "WiFi channel"
+        range 1 13
+        default 6
+
+    config CSI_TX_RATE_HZ
+        int "TX frame rate (Hz)"
+        depends on CSI_ROLE_TX
+        range 1 500
+        default 100
+
+    config CSI_FILTER_MAC
+        string "Only keep CSI from this transmitter MAC (empty = keep all)"
+        depends on CSI_ROLE_RX
+        default ""
+
+    config CSI_RX_QUEUE_LEN
+        int "RX frame queue length"
+        depends on CSI_ROLE_RX
+        range 4 128
+        default 32
+
+    config CSI_STATS_INTERVAL_S
+        int "Stats log interval (s)"
+        range 1 60
+        default 5
+
+endmenu
