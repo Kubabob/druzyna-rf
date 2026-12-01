@@ -133,7 +133,17 @@ static void espnow_recv_cb(const esp_now_recv_info_t *recv_info, const uint8_t *
 
     xSemaphoreTake(peer_mutex, portMAX_DELAY);
     evt = upsert_peer(src_mac, rssi, evicted_mac);
-    if (!is_coordinator && memcmp(src_mac, coord_mac, 6) == 0 && pkt->epoch > current_epoch) {
+
+    /* Coordinator gossip: the sender's view of who leads. Higher epoch wins,
+     * ties go to the lower MAC. */
+    if (memcmp(pkt->coord_mac, coord_mac, 6) != 0 &&
+        (pkt->epoch > current_epoch ||
+         (pkt->epoch == current_epoch && memcmp(pkt->coord_mac, coord_mac, 6) < 0))) {
+        memcpy(coord_mac, pkt->coord_mac, 6);
+        current_epoch = pkt->epoch;
+        is_coordinator = (memcmp(own_mac, coord_mac, 6) == 0);
+        topology_dirty = true;
+    } else if (pkt->epoch > current_epoch) {
         current_epoch = pkt->epoch;
     }
     xSemaphoreGive(peer_mutex);
@@ -148,9 +158,27 @@ static void espnow_recv_cb(const esp_now_recv_info_t *recv_info, const uint8_t *
     }
 }
 
+static bool peer_active(const uint8_t mac[6])
+{
+    for (int i = 0; i < MAX_PEERS; i++) {
+        if (peers[i].active && memcmp(peers[i].mac, mac, 6) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /* Mutates the shared mesh state on a membership change. Must be called
  * with peer_mutex held; all logging happens in the log_* helpers below,
- * after the mutex is released. */
+ * after the mutex is released.
+ *
+ * Election only decides who *should* lead based on what we hear directly;
+ * the gossip in espnow_recv_cb() decides what everyone *agrees* on, and
+ * the epoch breaks ties so the mesh converges instead of flapping.
+ *
+ * Liveness is direct-contact only: a coordinator we do not hear ourselves
+ * counts as gone. Second-hand liveness would be self-sustaining, because
+ * followers keep echoing a dead coordinator to each other. */
 static void evaluate_topology(void)
 {
     uint8_t best_mac[6];
@@ -162,12 +190,24 @@ static void evaluate_topology(void)
         }
     }
 
-    bool coord_changed = (memcmp(best_mac, coord_mac, 6) != 0);
-    memcpy(coord_mac, best_mac, 6);
-    is_coordinator = (memcmp(own_mac, coord_mac, 6) == 0);
+    bool self_is_coord = (memcmp(coord_mac, own_mac, 6) == 0);
+    bool coord_alive = self_is_coord || peer_active(coord_mac);
 
-    if (is_coordinator && (coord_changed || topology_dirty)) {
-        current_epoch++;
+    if (memcmp(best_mac, own_mac, 6) == 0) {
+        if (!coord_alive) {
+            /* The coordinator we followed is gone: take over, new generation. */
+            memcpy(coord_mac, own_mac, 6);
+            is_coordinator = true;
+            current_epoch++;
+        } else if (self_is_coord) {
+            /* Still leading, but the membership changed. */
+            current_epoch++;
+        }
+    } else if (memcmp(best_mac, coord_mac, 6) < 0) {
+        /* A lower MAC is reachable; follow it. The epoch is reconciled from
+         * its announcements, not reset here. */
+        memcpy(coord_mac, best_mac, 6);
+        is_coordinator = false;
     }
 
     topology_dirty = false;
