@@ -12,3 +12,7 @@ Przy tych zmianach udało się sflashować kod na naszą ESP
 
 W menuconfigu ustawia się SSID i hasło do łączenia się z siecią
 
+Dobra po zrobieniu AP na osobnej ESP-32
+
+Werdykt: nasza esp jest za słaba do obsługi FW ruview
+
