@@ -48,4 +48,10 @@ Osiągnięto dynamiczną konfigurację pomiędzy węzłami będącymi w swoim za
 
 ### test wykrywania obecności przy dwóch węzłach
 
-Przeprowadzono test z dwoma węzłami: jeden wystawia AP, drugi łaczy się do niego i bada dane CSI za pomocą zmodyfikowanego kodu RuView. Odebrane dane wyglądają jak szum. Coś jest nie tak. 
+Przeprowadzono test z dwoma węzłami: jeden wystawia AP, drugi łaczy się do niego i bada dane CSI za pomocą zmodyfikowanego kodu RuView. Odebrane dane wyglądają jak szum. Coś jest nie tak.
+
+## 1945
+
+### Zmiana podejścia na czytanie surowego CSI
+
+RuView okazało się za ciężkie na dostępne moduły ESP. Zmieniono podejście na interpretowanie surowych danych CSI na podstawie oficjalnego przykładu. Aktualnie dane przetwarza laptop, dążymy do uniezależnienia działania od komputera i przetwarzania danych w całości na esp32 w dynamicznej sieci. 
