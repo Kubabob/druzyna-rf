@@ -1,9 +1,11 @@
 # Drużyna RF (Robimy Fuszerkę)
 
-# Idea
+## Idea
+
 System monitoring wellbeing of elders
 
-# Structure of repo
+## Structure of repo
+
 ```
   |- ESP32/
   |- web_server/
@@ -11,25 +13,31 @@ System monitoring wellbeing of elders
   |- README.md
 ```
 
-# Components of architecture
+## Components of architecture
+
 {visualization in mermaid}
+
 - ESP32 driver (ESP-IDF)
 - web server (Rust)
 - mobile app (React)
 
-# Usage
+## Usage
+
 ```bash
   
 ```
 
-# Used libraries
+## Used libraries
+
 {name as link} - {license}
 
-# Team
+## Team
+
 - Hubert Mucha (team lead, dev logger)
 - Adrian Czekański (esp master, firmware developer)
 - Patryk Fryza (esp master, rf engineer)
 - Jakub Bożek (bestia, frontend master, backend master)
 
-# License
+## License
+
 TBD
