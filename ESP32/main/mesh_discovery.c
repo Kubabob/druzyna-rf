@@ -35,7 +35,6 @@ static const uint8_t broadcast_mac[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
 
 typedef struct __attribute__((packed)) {
     uint8_t msg_type;
-    uint8_t sender_mac[6];
     uint8_t coord_mac[6];
     uint32_t epoch;
 } heartbeat_pkt_t;
@@ -83,7 +82,8 @@ static void upsert_peer(const uint8_t *mac, int8_t rssi)
 
 static void espnow_recv_cb(const esp_now_recv_info_t *recv_info, const uint8_t *data, int len)
 {
-    if (recv_info == NULL || data == NULL || len != sizeof(heartbeat_pkt_t)) {
+    if (recv_info == NULL || recv_info->src_addr == NULL || data == NULL ||
+        len != sizeof(heartbeat_pkt_t)) {
         return;
     }
 
@@ -92,15 +92,17 @@ static void espnow_recv_cb(const esp_now_recv_info_t *recv_info, const uint8_t *
         return;
     }
 
-    if (memcmp(pkt->sender_mac, own_mac, 6) == 0) {
+    /* The radio reports the real source address; never trust the payload for identity. */
+    const uint8_t *src_mac = recv_info->src_addr;
+    if (memcmp(src_mac, own_mac, 6) == 0) {
         return;
     }
 
     int8_t rssi = (recv_info->rx_ctrl != NULL) ? recv_info->rx_ctrl->rssi : 0;
 
     xSemaphoreTake(peer_mutex, portMAX_DELAY);
-    upsert_peer(pkt->sender_mac, rssi);
-    if (!is_coordinator && memcmp(pkt->sender_mac, coord_mac, 6) == 0 && pkt->epoch > current_epoch) {
+    upsert_peer(src_mac, rssi);
+    if (!is_coordinator && memcmp(src_mac, coord_mac, 6) == 0 && pkt->epoch > current_epoch) {
         current_epoch = pkt->epoch;
     }
     xSemaphoreGive(peer_mutex);
@@ -179,7 +181,6 @@ static void network_task(void *pvParameters)
                 .msg_type = MSG_TYPE_HEARTBEAT,
                 .epoch = current_epoch
             };
-            memcpy(pkt.sender_mac, own_mac, 6);
             memcpy(pkt.coord_mac, coord_mac, 6);
 
             xSemaphoreGive(peer_mutex);
