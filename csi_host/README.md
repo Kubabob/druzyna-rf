@@ -10,7 +10,7 @@ Python tools that read CSI from `ESP32/csi_node` RX boards (or mesh nodes built 
 | `analyze.py DIR` | Compares features of all phases in `DIR` against `empty.csilog`, prints medians and AUC |
 | `detector.py calibrate DIR` | Builds `calib.json` from `empty`, `still`, `walk` recordings |
 | `detector.py live PORT...` | Prints EMPTY / STILL / MOVING every second (`--recal N`, `--dump FILE`) |
-| `gateway.py PORT [watch\|calib\|recal\|send]` | Mesh firmware (`ESP32/`): room state from the gateway node, guided on-device calibration |
+| `gateway.py PORT [watch\|calib\|send]` | Mesh firmware (`ESP32/`): room state from a gateway node, guided round-robin on-device calibration |
 
 Opening a port resets the board (DTR/RTS), so only one tool can use the RX boards at a time.
 
@@ -25,6 +25,23 @@ python analyze.py data/s1
 python detector.py calibrate data/s1 --out calib.json
 python detector.py live /dev/ttyUSB0 /dev/ttyUSB1 --calib calib.json --recal 60      # leave the room for 60 s
 ```
+
+## Mesh round-robin calibration
+
+`gateway.py PORT calib` drives the on-device session: `calib start`, then one
+`calib phase empty|still|walk` per room state, then `calib finalize`. The
+coordinator makes every node sound in turn, so each receiver ends up with a
+calibration for every other node:
+
+```bash
+python gateway.py /dev/ttyUSB0 calib --duration 20 --delay 10
+python gateway.py /dev/ttyUSB0            # watch the room state
+```
+
+With three boards the operator leaves, sits still, and walks once; the firmware
+cycles all three sounders inside each phase. The NVS stores one calibration per
+transmitter MAC, so a coordinator change can reuse the link that is already
+known.
 
 ## Features
 

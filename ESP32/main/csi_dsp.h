@@ -11,7 +11,8 @@
 #define DSP_BLOCK_US        1000000
 #define DSP_WIN_BLOCKS      2
 #define DSP_MIN_FRAMES      20
-#define DSP_MAX_WINDOWS     160
+#define DSP_MAX_WINDOWS     32
+#define DSP_CAL_MAX_LINKS   8
 #define DSP_SMOOTH_MAX      10
 #define DSP_MIN_AMP         2.0f
 #define DSP_AUC_MIN         0.9f
@@ -71,6 +72,19 @@ typedef struct {
     float    m_thr;
     float    m_auc;
 } dsp_calib_t;
+
+/* Per-link calibration state kept while a round-robin session visits
+ * several transmitters. One entry per possible sounder. */
+typedef struct {
+    bool     used;
+    bool     finalized;
+    uint8_t  tx_mac[6];
+    bool     have_empty;
+    dsp_calib_t work;
+    uint16_t cal_n[DSP_PHASE_COUNT];
+    bool     cal_done[DSP_PHASE_COUNT];
+    float    cal[DSP_PHASE_COUNT][DSP_FEAT_COUNT][DSP_MAX_WINDOWS];
+} dsp_cal_link_t;
 
 typedef struct {
     int n;
@@ -177,6 +191,16 @@ dsp_status_t dsp_start_phase(dsp_t *d, dsp_phase_t phase, int64_t now_us, uint32
 dsp_status_t dsp_start_recal(dsp_t *d, int64_t now_us, uint32_t duration_s);
 dsp_status_t dsp_finish(dsp_t *d, dsp_calib_t *out);
 void dsp_abort(dsp_t *d);
+
+/* Round-robin calibration helpers. The link buffer is caller-owned; the
+ * functions copy state in and out of a dsp_t so one pair of blocks can be
+ * reused for every transmitter. */
+void dsp_cal_link_clear(dsp_cal_link_t *l);
+void dsp_cal_import(dsp_t *d, const dsp_cal_link_t *l);
+void dsp_cal_export(const dsp_t *d, dsp_cal_link_t *l);
+
+/* Pure threshold computation: does not touch d->calib or the live mode. */
+dsp_status_t dsp_compute_calib(const dsp_t *d, dsp_calib_t *out);
 
 /* Feed one CSI frame (iq: int8 imag, real pairs as delivered by the radio). */
 void dsp_push(dsp_t *d, int64_t ts_us, const int8_t *iq, int len);

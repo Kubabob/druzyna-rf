@@ -53,7 +53,10 @@ menu "CSI mesh"
     config CAL_DEFAULT_S
         int "Default calibration phase duration (s)"
         range 8 600
-        default 60
+        default 20
+        help
+            Round-robin calibration uses 20 s per target per phase by default.
+            Longer phases give more windows and better thresholds.
 
     config GATEWAY_STALE_MS
         int "Gateway drops node results older than this (ms)"

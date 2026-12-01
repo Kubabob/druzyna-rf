@@ -65,7 +65,8 @@ def fmt_state(m):
 
 
 def fmt_cal(m):
-    s = f"[cal] {m['rx']} {m['event']} {m['phase']} {m['status']}"
+    s = (f"[cal] {m.get('event', '?'):<12} {m.get('phase', '-'):<5} "
+         f"{m.get('rx', '-')[-8:]} -> {m.get('tx', '-')[-8:]} {m.get('status', '')}")
     if m.get("windows"):
         s += f" windows={m['windows']}"
     if "p_thr" in m:
@@ -74,7 +75,16 @@ def fmt_cal(m):
     return s
 
 
-def printer(raw, quiet_state=False):
+class CalState:
+    def __init__(self):
+        self.targets = 3
+        self.start = threading.Event()
+        self.phase_done = threading.Event()
+        self.done = threading.Event()
+        self.aborted = False
+
+
+def printer(raw, quiet_state=False, cal_state=None):
     def f(m):
         if raw:
             print(json.dumps(m), flush=True)
@@ -83,6 +93,18 @@ def printer(raw, quiet_state=False):
                 print(fmt_state(m), flush=True)
         elif m.get("ev") == "cal":
             print(fmt_cal(m), flush=True)
+            if cal_state is not None:
+                ev = m.get("event")
+                if ev == "start":
+                    cal_state.targets = int(m.get("targets", cal_state.targets))
+                    cal_state.start.set()
+                elif ev == "phase_done":
+                    cal_state.phase_done.set()
+                elif ev == "done":
+                    cal_state.done.set()
+                elif ev == "aborted":
+                    cal_state.aborted = True
+                    cal_state.done.set()
     return f
 
 
@@ -93,15 +115,26 @@ def countdown(seconds, label):
     print(f"\r{label} now{' ' * 10}", flush=True)
 
 
-def calibrate(gw, duration, delay):
-    print("Calibration: three phases of", duration, "s. All receivers record at the same time.")
+def calibrate(gw, duration, delay, cal_state):
+    print(f"Round-robin calibration: {duration} s per target and phase.")
+    cal_state.start.clear()
+    gw.send(f"calib start {duration}")
+    if not cal_state.start.wait(5):
+        print("calibration did not start (run this on the coordinator, or check peers)")
+        return
     for phase, prompt in PHASES:
         input(f"\n{prompt}, then press Enter (recording starts after {delay} s)... ")
         countdown(delay, f"recording '{phase}'")
-        gw.send(f"calib {phase} {duration}")
-        countdown(duration + 3, f"'{phase}' done")
-    gw.send("calib finish")
-    time.sleep(2)
+        cal_state.phase_done.clear()
+        gw.send(f"calib phase {phase}")
+        timeout = (duration + 4) * cal_state.targets + 15
+        print(f"waiting for the phase to finish (up to {timeout} s)...", flush=True)
+        if not cal_state.phase_done.wait(timeout):
+            print(f"warning: no phase_done for '{phase}', continuing", flush=True)
+    cal_state.done.clear()
+    gw.send("calib finalize")
+    if not cal_state.done.wait(20):
+        print("warning: no done event from calibration", flush=True)
 
 
 def main():
@@ -112,25 +145,20 @@ def main():
     ap.add_argument("--log", action="store_true", help="also print firmware log lines")
     sub = ap.add_subparsers(dest="cmd")
     sub.add_parser("watch", help="print room state every second (default)")
-    c = sub.add_parser("calib", help="guided empty / still / walk calibration")
-    c.add_argument("--duration", type=int, default=60)
+    c = sub.add_parser("calib", help="guided round-robin empty / still / walk calibration")
+    c.add_argument("--duration", type=int, default=20)
     c.add_argument("--delay", type=int, default=10, help="seconds between Enter and recording")
-    r = sub.add_parser("recal", help="refresh the empty-room reference")
-    r.add_argument("seconds", type=int, nargs="?", default=60)
-    r.add_argument("--delay", type=int, default=30)
     s = sub.add_parser("send", help="send one raw console command")
     s.add_argument("line", nargs="+")
     a = ap.parse_args()
 
-    quiet = a.cmd in ("calib", "recal")
-    gw = Gateway(a.port, a.baud, printer(a.json, quiet), (lambda t: print(t, flush=True)) if a.log else None)
+    quiet = a.cmd == "calib"
+    cal_state = CalState()
+    gw = Gateway(a.port, a.baud, printer(a.json, quiet, cal_state),
+                 (lambda t: print(t, flush=True)) if a.log else None)
     try:
         if a.cmd == "calib":
-            calibrate(gw, a.duration, a.delay)
-        elif a.cmd == "recal":
-            countdown(a.delay, "recalibration (room must be empty)")
-            gw.send(f"recal {a.seconds}")
-            countdown(a.seconds + 3, "recalibration done")
+            calibrate(gw, a.duration, a.delay, cal_state)
         elif a.cmd == "send":
             gw.send(" ".join(a.line))
             time.sleep(1.5)

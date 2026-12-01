@@ -15,3 +15,6 @@ esp_err_t csi_node_start(void);
 
 /* Apply a control command locally (used by the gateway for its own node). */
 void csi_node_ctrl(const msg_ctrl_t *ctrl);
+
+/* Print the local per-link calibration coverage. */
+void csi_node_cal_status(void);

@@ -16,6 +16,7 @@
 #include "freertos/task.h"
 #include "sdkconfig.h"
 
+#include "calib.h"
 #include "csi_dsp.h"
 #include "csi_node.h"
 #include "mesh_discovery.h"
@@ -25,9 +26,7 @@
 static const char *TAG = "gateway";
 
 #define MAX_NODES       8
-#define CTRL_REPEATS    3
-#define CTRL_GAP_MS     30
-#define CMD_LINE_MAX        96
+#define CMD_LINE_MAX    96
 #define JSON_PREFIX     "#J:"
 #define UART_NUM        CONFIG_ESP_CONSOLE_UART_NUM
 
@@ -38,15 +37,9 @@ typedef struct {
     msg_result_t r;
 } node_entry_t;
 
-typedef struct {
-    uint8_t src[6];
-    msg_cal_report_t r;
-} report_item_t;
-
 static bool s_gateway;
 static node_entry_t s_nodes[MAX_NODES];
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
-static QueueHandle_t s_reports;
 
 static int64_t now_ms(void)
 {
@@ -82,61 +75,6 @@ static void on_result(const uint8_t src[6], const uint8_t *data, int len, int8_t
         memcpy(&s_nodes[slot].r, data, sizeof(msg_result_t));
     }
     portEXIT_CRITICAL(&s_mux);
-}
-
-static void on_report(const uint8_t src[6], const uint8_t *data, int len, int8_t rssi)
-{
-    if (len != sizeof(msg_cal_report_t)) {
-        return;
-    }
-    report_item_t it;
-    memcpy(it.src, src, 6);
-    memcpy(&it.r, data, sizeof(it.r));
-    xQueueSend(s_reports, &it, 0);
-}
-
-static const char *status_name(uint8_t st)
-{
-    switch (st) {
-    case DSP_OK:                return "ok";
-    case DSP_ERR_NO_FRAMES:     return "no_frames";
-    case DSP_ERR_NO_EMPTY:      return "need_empty_first";
-    case DSP_ERR_FEW_WINDOWS:   return "few_windows";
-    case DSP_ERR_MISSING_PHASE: return "missing_phase";
-    case DSP_ERR_BUSY:          return "busy";
-    case DSP_ERR_UNCALIBRATED:  return "uncalibrated";
-    case DSP_ERR_ABORTED:       return "aborted";
-    }
-    return "?";
-}
-
-static const char *event_name(uint8_t ev)
-{
-    switch (ev) {
-    case CAL_EV_PHASE:  return "phase_done";
-    case CAL_EV_FINISH: return "finish";
-    case CAL_EV_RECAL:  return "recal_done";
-    case CAL_EV_CLEAR:  return "clear";
-    case CAL_EV_START:  return "start";
-    }
-    return "?";
-}
-
-static void print_report(const report_item_t *it)
-{
-    const msg_cal_report_t *r = &it->r;
-    printf(JSON_PREFIX "{\"t\":%lld,\"ev\":\"cal\",\"rx\":\"" MACSTR "\",\"tx\":\"" MACSTR "\","
-           "\"event\":\"%s\",\"phase\":\"%s\",\"status\":\"%s\",\"windows\":%u",
-           (long long)now_ms(), MAC2STR(it->src), MAC2STR(r->tx_mac), event_name(r->event),
-           r->phase == 0xFF ? "recal" : dsp_phase_name((dsp_phase_t)r->phase), status_name(r->status),
-           r->n_windows);
-    if ((r->event == CAL_EV_FINISH || r->event == CAL_EV_RECAL) && r->status == DSP_OK) {
-        printf(",\"n_active\":%u,\"p_thr\":%.5f,\"p_lo\":%.5f,\"p_hi\":%.5f,\"m_feat\":\"%s\","
-               "\"m_thr\":%.5f,\"m_auc\":%.3f,\"m_use\":%u",
-               r->n_active, r->p_thr, r->p_lo, r->p_hi, dsp_feat_name((dsp_feat_id_t)r->m_feat), r->m_thr,
-               r->m_auc, r->m_use);
-    }
-    printf("}\n");
 }
 
 static void print_state(void)
@@ -199,56 +137,31 @@ static void print_state(void)
 
 static void output_task(void *arg)
 {
+    (void)arg;
     TickType_t wake = xTaskGetTickCount();
     for (;;) {
-        report_item_t it;
-        while (xQueueReceive(s_reports, &it, 0) == pdTRUE) {
-            print_report(&it);
-        }
         print_state();
         fflush(stdout);
-        TickType_t next = wake + pdMS_TO_TICKS(1000);
-        while ((int32_t)(next - xTaskGetTickCount()) > 0) {
-            if (xQueueReceive(s_reports, &it, next - xTaskGetTickCount()) == pdTRUE) {
-                print_report(&it);
-                fflush(stdout);
-            }
+        wake += pdMS_TO_TICKS(1000);
+        TickType_t left = wake - xTaskGetTickCount();
+        if ((int32_t)left > 0) {
+            vTaskDelay(left);
+        } else {
+            wake = xTaskGetTickCount();
         }
-        wake = next;
     }
-}
-
-static void send_ctrl(uint8_t cmd, uint8_t phase, uint16_t duration_s)
-{
-    msg_ctrl_t m = {
-        .hdr = {.type = MSG_CTRL, .version = PROTO_VERSION},
-        .cmd = cmd,
-        .phase = phase,
-        .duration_s = duration_s,
-        .nonce = esp_random(),
-    };
-    csi_node_ctrl(&m);
-    for (int i = 0; i < CTRL_REPEATS; i++) {
-        esp_err_t err = mesh_send(NULL, &m, sizeof(m));
-        if (err != ESP_OK) {
-            ESP_LOGW(TAG, "control broadcast failed: %s", esp_err_to_name(err));
-        }
-        vTaskDelay(pdMS_TO_TICKS(CTRL_GAP_MS));
-    }
-    printf(JSON_PREFIX "{\"t\":%lld,\"ev\":\"cmd\",\"cmd\":%u,\"phase\":%u,\"duration\":%u,\"nonce\":%lu}\n",
-           (long long)now_ms(), cmd, phase, duration_s, (unsigned long)m.nonce);
 }
 
 static void help(void)
 {
     printf("commands:\n"
-           "  calib empty|still|walk [s]  record one calibration phase (default %d s)\n"
-           "  calib finish                compute and store thresholds\n"
-           "  calib abort | calib clear   stop a phase | erase stored calibration\n"
-           "  recal [s]                   refresh the empty-room reference (room must be empty)\n"
+           "  calib start [s]             start a round-robin session (default 20 s/phase)\n"
+           "  calib phase empty|still|walk  run one phase for every target\n"
+           "  calib finalize              compute and store every link\n"
+           "  calib abort                 abort the session and restore roles\n"
+           "  calib status                print the current session\n"
            "  status                      print mesh role and room state\n"
-           "  gw on|off                   make this node the gateway (reboots)\n",
-           CONFIG_CAL_DEFAULT_S);
+           "  gw on|off                   make this node the gateway (reboots)\n");
 }
 
 static int parse_secs(const char *s)
@@ -257,7 +170,7 @@ static int parse_secs(const char *s)
         return CONFIG_CAL_DEFAULT_S;
     }
     int v = atoi(s);
-    return v < 1 ? -1 : (v > 600 ? 600 : v);
+    return v < 4 ? -1 : (v > 600 ? 600 : v);
 }
 
 static void handle_line(char *line)
@@ -294,51 +207,43 @@ static void handle_line(char *line)
         if (s_gateway) {
             print_state();
         }
+        calib_status();
         return;
     }
     if (strcmp(argv[0], "help") == 0) {
         help();
         return;
     }
-    if (!s_gateway) {
-        printf("not the gateway; only 'status' and 'gw on|off' work here\n");
-        return;
-    }
 
     if (strcmp(argv[0], "calib") == 0 && argc >= 2) {
         static const char *phases[] = {"empty", "still", "walk"};
+        if (strcmp(argv[1], "start") == 0) {
+            int s = parse_secs(argc >= 3 ? argv[2] : NULL);
+            if (s < 4) {
+                printf("duration must be at least 4 s\n");
+                return;
+            }
+            calib_cmd_start((uint32_t)s);
+            return;
+        }
         for (int p = 0; p < DSP_PHASE_COUNT; p++) {
             if (strcmp(argv[1], phases[p]) == 0) {
-                int s = parse_secs(argv[2]);
-                if (s < 4) {
-                    printf("duration must be at least 4 s\n");
-                    return;
-                }
-                send_ctrl(CTRL_CAL_PHASE, (uint8_t)p, (uint16_t)s);
+                calib_cmd_phase((uint8_t)p);
                 return;
             }
         }
-        if (strcmp(argv[1], "finish") == 0) {
-            send_ctrl(CTRL_CAL_FINISH, 0, 0);
+        if (strcmp(argv[1], "finalize") == 0) {
+            calib_cmd_finalize();
             return;
         }
         if (strcmp(argv[1], "abort") == 0) {
-            send_ctrl(CTRL_CAL_ABORT, 0, 0);
+            calib_cmd_abort();
             return;
         }
-        if (strcmp(argv[1], "clear") == 0) {
-            send_ctrl(CTRL_CAL_CLEAR, 0, 0);
+        if (strcmp(argv[1], "status") == 0) {
+            calib_status();
             return;
         }
-    }
-    if (strcmp(argv[0], "recal") == 0) {
-        int s = parse_secs(argv[1]);
-        if (s < 1) {
-            printf("bad duration\n");
-            return;
-        }
-        send_ctrl(CTRL_RECAL, 0, (uint16_t)s);
-        return;
     }
     printf("unknown command, try 'help'\n");
 }
@@ -371,15 +276,7 @@ esp_err_t gateway_init(bool is_gateway)
     if (!is_gateway) {
         return ESP_OK;
     }
-    s_reports = xQueueCreate(16, sizeof(report_item_t));
-    if (s_reports == NULL) {
-        return ESP_ERR_NO_MEM;
-    }
-    esp_err_t err = mesh_register_handler(MSG_RESULT, on_result);
-    if (err == ESP_OK) {
-        err = mesh_register_handler(MSG_CAL_REPORT, on_report);
-    }
-    return err;
+    return mesh_register_handler(MSG_RESULT, on_result);
 }
 
 esp_err_t gateway_start(void)

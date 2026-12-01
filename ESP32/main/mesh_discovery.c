@@ -451,6 +451,19 @@ void mesh_own_mac(uint8_t mac[6])
     memcpy(mac, own_mac, 6);
 }
 
+int mesh_peer_snapshot(uint8_t macs[][6], int max)
+{
+    int n = 0;
+    xSemaphoreTake(peer_mutex, portMAX_DELAY);
+    for (int i = 0; i < MAX_PEERS && n < max; i++) {
+        if (peers[i].active) {
+            memcpy(macs[n++], peers[i].mac, 6);
+        }
+    }
+    xSemaphoreGive(peer_mutex);
+    return n;
+}
+
 bool mesh_coordinator(uint8_t mac[6])
 {
     xSemaphoreTake(peer_mutex, portMAX_DELAY);
