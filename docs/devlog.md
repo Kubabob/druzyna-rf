@@ -43,3 +43,9 @@ Skonfigurowano wspólny punkt startu dla firmaware'u węzłów. Firmware powstaj
 ### mesh na ESP NOW
 
 Osiągnięto dynamiczną konfigurację pomiędzy węzłami będącymi w swoim zasięgu. Jeden z węzłów dynamicznie zostaje koordynatorem, reszta pracownikami. Gdy dotychczasowy koordynator zostanie wyłączony, inny węzeł przejmuje jego rolę.
+
+## 1705
+
+### test wykrywania obecności przy dwóch węzłach
+
+Przeprowadzono test z dwoma węzłami: jeden wystawia AP, drugi łaczy się do niego i bada dane CSI za pomocą zmodyfikowanego kodu RuView. Odebrane dane wyglądają jak szum. Coś jest nie tak. 
