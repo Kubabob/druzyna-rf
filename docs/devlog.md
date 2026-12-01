@@ -55,3 +55,22 @@ Przeprowadzono test z dwoma węzłami: jeden wystawia AP, drugi łaczy się do n
 ### Zmiana podejścia na czytanie surowego CSI
 
 RuView okazało się za ciężkie na dostępne moduły ESP. Zmieniono podejście na interpretowanie surowych danych CSI na podstawie oficjalnego przykładu. Aktualnie dane przetwarza laptop, dążymy do uniezależnienia działania od komputera i przetwarzania danych w całości na esp32 w dynamicznej sieci. 
+
+
+## 2130
+
+### Pomyślne uruchomienie 3 modułów ESP z WiFi Sensingiem i meshem
+
+Udało się uruchomić i skalibrować 3 ESP32, które poprawnie wskazywały stan (EMPTY, STILL, MOVING) i po odłączeniu jednej z nich, pomiędzy dwoma pozostałymi odbyła się negocjacja nowego AP. Zaczęto pracę nad dashboardem.
+
+## 2315
+
+### ESP32 RIP
+
+Poszła iskra do ESP32, od tego czasu dziwnie sie zachowuje...
+
+## 0030
+
+### Komunikacja ESP -> dashboard
+
+Pomyślnie przekierowano ramki danych do dashboarda
