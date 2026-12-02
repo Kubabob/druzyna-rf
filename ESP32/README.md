@@ -51,6 +51,12 @@ sounds normally, then pauses briefly so receiver reports get through.
 PORT` prints the room state. Set `gw on` on the coordinator so the normal
 `#J:state` lines and the calibration `#J:cal` lines share one UART.
 
+`calib status` prints two things: `cal links` is the **RAM cache** used during
+the current round-robin session, and `nvs links` is the persistent per-link
+calibration. After a reboot `cal links` is empty by design; the stored links
+are loaded on demand when the node acts as a receiver. A coordinator does not
+load one because it is the sounder.
+
 Gateway output, one line per second:
 
 ```
