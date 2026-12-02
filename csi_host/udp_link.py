@@ -19,6 +19,7 @@ import time
 
 JSON_PREFIX = "#J:"
 KEEPALIVE_S = 15
+DEDUP_S = 3  # the gateway sends calibration events twice; drop the copy
 
 
 class UdpLink:
@@ -39,6 +40,7 @@ class UdpLink:
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._next_keepalive = 0.0
+        self._recent = {}
         self._sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self._sock.bind(("0.0.0.0", listen_port))
@@ -73,9 +75,19 @@ class UdpLink:
         except OSError:
             pass
 
+    def _duplicate(self, line):
+        if '"ev":"cal"' not in line:
+            return False
+        now = time.time()
+        self._recent = {k: t for k, t in self._recent.items() if now - t < DEDUP_S}
+        if line in self._recent:
+            return True
+        self._recent[line] = now
+        return False
+
     def _line(self, line):
         line = line.strip()
-        if not line:
+        if not line or self._duplicate(line):
             return
         i = line.find(JSON_PREFIX)
         if i >= 0 or line.startswith("{"):

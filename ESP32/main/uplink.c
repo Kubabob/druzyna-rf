@@ -55,6 +55,7 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
 #define OUT_MAX       1700   /* > tee LINE_MAX, so any queued line fits one datagram */
 #define IN_MAX        512
 #define RECENT_IDS    8
+#define REPEAT_MS     100
 
 static struct sockaddr_in s_dst;
 static bool s_have_dst;
@@ -179,6 +180,9 @@ static void handle_datagram(char *buf, int n, const struct sockaddr_in *src)
 static void uplink_task(void *arg)
 {
     static char out[OUT_MAX];
+    static char again[OUT_MAX];
+    int again_n = 0;
+    int64_t again_at_us = 0;
 #if CONFIG_UPLINK_AGG_ENABLE
     static char agg[1800];
     unsigned counts[GW_ROOM_COUNT] = {0};
@@ -272,12 +276,28 @@ static void uplink_task(void *arg)
         }
 #endif
 
-        /* Console output copied by tee, packed into as few datagrams as possible. */
+        /* Console output copied by tee, packed into as few datagrams as possible.
+         * Datagrams carrying a calibration event are sent a second time
+         * REPEAT_MS later: a lost one stalls the host's wizard, and Wi-Fi
+         * drops single UDP datagrams now and then. The host drops the copy. */
         if (s_ip_ready) {
             size_t n;
-            while ((n = tee_take(out, sizeof(out))) > 0) {
+            while ((n = tee_take(out, sizeof(out) - 1)) > 0) {
                 send_to_dst(sock, out, (int)n);
+                out[n] = '\0';
+                if (strstr(out, "\"ev\":\"cal\"") != NULL) {
+                    if (again_n > 0) {
+                        send_to_dst(sock, again, again_n);
+                    }
+                    memcpy(again, out, n);
+                    again_n = (int)n;
+                    again_at_us = now + REPEAT_MS * 1000;
+                }
             }
+        }
+        if (again_n > 0 && now >= again_at_us) {
+            send_to_dst(sock, again, again_n);
+            again_n = 0;
         }
 
 #if CONFIG_UPLINK_CMD_ENABLE
