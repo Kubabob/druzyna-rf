@@ -2,6 +2,10 @@
 
 The gateway sends its console output as text lines ('#J:' events, command
 replies) plus bare-JSON "agg" reports, and runs console commands it receives.
+A blank datagram every KEEPALIVE_S keeps the host firewall's connection
+tracking open, so the gateway's output gets in even when the listen port is
+not opened in the firewall (it needs a known destination: --udp-dest).
+
 Commands carry an id ('@17 calib start 20'); the gateway answers
 '#J:{"ev":"ack","id":17}' and does not rerun a repeated id, so a command
 without an ack is resent a few times.
@@ -14,6 +18,7 @@ import threading
 import time
 
 JSON_PREFIX = "#J:"
+KEEPALIVE_S = 15
 
 
 class UdpLink:
@@ -33,6 +38,7 @@ class UdpLink:
         self._pending = {}
         self._lock = threading.Lock()
         self._stop = threading.Event()
+        self._next_keepalive = 0.0
         self._sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self._sock.bind(("0.0.0.0", listen_port))
@@ -94,6 +100,9 @@ class UdpLink:
                     p[2] = now + self.ack_timeout
                     resend.append(p[0])
         dest = self.destination()
+        if dest and now >= self._next_keepalive:
+            self._next_keepalive = now + KEEPALIVE_S
+            self._sock.sendto(b"\n", dest)
         for line in resend:
             if dest:
                 self._sock.sendto(line, dest)
