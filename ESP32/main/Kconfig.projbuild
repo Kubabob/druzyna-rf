@@ -1,0 +1,161 @@
+menu "CSI mesh"
+
+    config CSI_CHANNEL
+        int "WiFi channel"
+        range 1 13
+        default 6
+
+    config SOUND_RATE_HZ
+        int "Coordinator sounding rate (Hz)"
+        range 10 120
+        default 100
+        help
+            The DSP keeps at most 128 frames per 1 s block, so stay below that.
+
+    config CSI_RX_QUEUE_LEN
+        int "CSI frame queue length"
+        range 4 128
+        default 32
+
+    config CSI_STATS_INTERVAL_S
+        int "Stats log interval (s)"
+        range 1 60
+        default 5
+
+    config CSI_PROMISCUOUS
+        bool "Enable promiscuous mode (management frames) for CSI capture"
+        default n
+
+    config CSI_RAW_DUMP
+        bool "Also stream raw CSI as '#C:' base64 lines (for csi_host tools)"
+        default n
+
+    config ROLE_HOLDOFF_MS
+        int "Ignore CSI for this long after the transmitter changes (ms)"
+        range 0 10000
+        default 2000
+
+    config DETECT_SMOOTH
+        int "Detection smoothing (windows averaged)"
+        range 1 10
+        default 3
+
+    config DETECT_HYST_EXIT_PCT
+        int "Detection exit threshold (% of the enter threshold)"
+        range 50 100
+        default 85
+
+    config CAL_MOTION_MARGIN_PCT
+        int "Motion threshold floor (% of empty-room p95)"
+        range 100 300
+        default 130
+
+    config CAL_DEFAULT_S
+        int "Default calibration phase duration (s)"
+        range 8 600
+        default 20
+        help
+            Round-robin calibration uses 20 s per target per phase by default.
+            Longer phases give more windows and better thresholds.
+
+    config GATEWAY_STALE_MS
+        int "Gateway drops node results older than this (ms)"
+        range 1000 30000
+        default 3000
+
+    config UPLINK_ENABLE
+        bool "Two-way UDP link to a host over Wi-Fi (gateway node only)"
+        default y
+        help
+            The gateway node joins a Wi-Fi router, sends its console output
+            and a JSON summary to a host over UDP, and runs console commands
+            it receives. The router MUST be on the same channel as
+            CSI_CHANNEL, otherwise the gateway leaves the mesh channel.
+            Put the router and host settings in sdkconfig.defaults.local.
+
+    config UPLINK_WIFI_SSID
+        string "Router SSID"
+        depends on UPLINK_ENABLE
+        default ""
+        help
+            Empty disables the uplink at runtime.
+
+    config UPLINK_WIFI_PASS
+        string "Router password (empty = open network)"
+        depends on UPLINK_ENABLE
+        default ""
+
+    config UPLINK_HOST_IP
+        string "Host IPv4 address"
+        depends on UPLINK_ENABLE
+        default ""
+        help
+            Where output goes, and the only address allowed to send commands
+            unless UPLINK_CMD_ANY_SOURCE is set. May be empty only with
+            UPLINK_CMD_ANY_SOURCE: output then goes to the last sender.
+
+    config UPLINK_PORT
+        int "UDP port (host destination and local listen port)"
+        depends on UPLINK_ENABLE
+        range 1 65535
+        default 5005
+
+    config UPLINK_AGG_ENABLE
+        bool "Send an aggregated room-state report every UPLINK_INTERVAL_S"
+        depends on UPLINK_ENABLE
+        default y
+
+    config UPLINK_INTERVAL_S
+        int "Report interval (s)"
+        depends on UPLINK_ENABLE
+        range 1 3600
+        default 10
+
+    config UPLINK_RETRY_S
+        int "Wi-Fi reconnect backoff (s)"
+        depends on UPLINK_ENABLE
+        range 5 300
+        default 15
+        help
+            Every connection attempt scans channels, which briefly disturbs
+            CSI and ESP-NOW on the gateway, so do not retry too often.
+
+    choice UPLINK_MIRROR
+        prompt "Console output sent to the host"
+        depends on UPLINK_ENABLE
+        default UPLINK_MIRROR_CONSOLE
+        help
+            Raw CSI '#C:' lines are never sent.
+
+        config UPLINK_MIRROR_JSON
+            bool "'#J:' events only"
+        config UPLINK_MIRROR_CONSOLE
+            bool "'#J:' events and command replies, no log lines"
+        config UPLINK_MIRROR_ALL
+            bool "Everything, including ESP_LOG lines"
+    endchoice
+
+    config UPLINK_CMD_ENABLE
+        bool "Accept console commands over UDP"
+        depends on UPLINK_ENABLE
+        default y
+        help
+            Lines are '[TOKEN ] [@ID ] command'. With an id the gateway answers
+            '#J:{"ev":"ack","id":ID}' and does not rerun a repeated id.
+
+    config UPLINK_CMD_ANY_SOURCE
+        bool "Accept commands from any address (output follows the sender)"
+        depends on UPLINK_CMD_ENABLE
+        default n
+        help
+            Off: only UPLINK_HOST_IP may send commands. Either way anyone on the
+            network can forge a source address; use UPLINK_CMD_TOKEN as well.
+
+    config UPLINK_CMD_TOKEN
+        string "Shared token required in front of every command (empty = none)"
+        depends on UPLINK_CMD_ENABLE
+        default ""
+        help
+            Sent in clear text, so it only keeps out accidents and casual use.
+
+endmenu

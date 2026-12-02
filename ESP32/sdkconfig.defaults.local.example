@@ -1,0 +1,7 @@
+# Copy to sdkconfig.defaults.local (git-ignored) and fill in. build.sh loads it
+# after sdkconfig.defaults, so values here win.
+CONFIG_UPLINK_WIFI_SSID="router-ssid"
+CONFIG_UPLINK_WIFI_PASS="router-password"
+CONFIG_UPLINK_HOST_IP="192.168.1.10"
+# CONFIG_UPLINK_CMD_TOKEN="change-me"
+# CONFIG_UPLINK_CMD_ANY_SOURCE=y

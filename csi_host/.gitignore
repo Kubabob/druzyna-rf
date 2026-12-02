@@ -1,0 +1,6 @@
+__pycache__/
+*.csilog
+calib.json
+data/
+recordings/
+dashboard/config.json
