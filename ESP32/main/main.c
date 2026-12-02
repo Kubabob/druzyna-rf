@@ -2,6 +2,7 @@
 #include "esp_log.h"
 #include "nvs_flash.h"
 
+#include "calib.h"
 #include "csi_node.h"
 #include "gateway.h"
 #include "mesh_discovery.h"
@@ -21,6 +22,7 @@ void app_main(void)
 
     /* DSP buffers first, while the heap is still unfragmented. */
     ESP_ERROR_CHECK(csi_node_init());
+    ESP_ERROR_CHECK(calib_init());
     ESP_ERROR_CHECK(gateway_init(is_gateway));
     ESP_ERROR_CHECK(sounder_init());
     ESP_ERROR_CHECK(mesh_discovery_start(is_gateway));

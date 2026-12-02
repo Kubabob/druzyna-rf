@@ -33,6 +33,8 @@ esp_err_t mesh_register_handler(uint8_t type, mesh_rx_handler_t cb);
 void mesh_on_role_change(mesh_role_cb_t cb);
 
 void mesh_own_mac(uint8_t mac[6]);
+/* Copy active peer MACs (does not include self). Returns the count. */
+int mesh_peer_snapshot(uint8_t macs[][6], int max);
 /* Returns true if this node is the coordinator; mac gets the coordinator MAC. */
 bool mesh_coordinator(uint8_t mac[6]);
 /* Returns true if a gateway is known (possibly this node). */

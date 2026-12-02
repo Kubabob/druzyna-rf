@@ -673,7 +673,7 @@ void dsp_abort(dsp_t *d)
     enter_rest(d);
 }
 
-dsp_status_t dsp_finish(dsp_t *d, dsp_calib_t *out)
+dsp_status_t dsp_compute_calib(const dsp_t *d, dsp_calib_t *out)
 {
     for (int p = 0; p < DSP_PHASE_COUNT; p++) {
         if (!d->cal_done[p]) {
@@ -714,6 +714,19 @@ dsp_status_t dsp_finish(dsp_t *d, dsp_calib_t *out)
     if (!dsp_calib_valid(&c)) {
         return DSP_ERR_FEW_WINDOWS;
     }
+    if (out) {
+        *out = c;
+    }
+    return DSP_OK;
+}
+
+dsp_status_t dsp_finish(dsp_t *d, dsp_calib_t *out)
+{
+    dsp_calib_t c;
+    dsp_status_t st = dsp_compute_calib(d, &c);
+    if (st != DSP_OK) {
+        return st;
+    }
     d->calib = c;
     d->calibrated = true;
     memset(d->cal_done, 0, sizeof(d->cal_done));
@@ -723,4 +736,32 @@ dsp_status_t dsp_finish(dsp_t *d, dsp_calib_t *out)
         *out = c;
     }
     return DSP_OK;
+}
+
+/* ---- round-robin link state ------------------------------------------- */
+
+void dsp_cal_link_clear(dsp_cal_link_t *l)
+{
+    memset(l, 0, sizeof(*l));
+}
+
+void dsp_cal_import(dsp_t *d, const dsp_cal_link_t *l)
+{
+    d->work = l->work;
+    memcpy(d->cal, l->cal, sizeof(d->cal));
+    memcpy(d->cal_n, l->cal_n, sizeof(d->cal_n));
+    memcpy(d->cal_done, l->cal_done, sizeof(d->cal_done));
+    d->work_has_empty = l->have_empty;
+    d->n_sc = l->work.n_sc;
+    load_active(d, &d->work);
+}
+
+void dsp_cal_export(const dsp_t *d, dsp_cal_link_t *l)
+{
+    l->used = true;
+    l->have_empty = d->work_has_empty;
+    l->work = d->work;
+    memcpy(l->cal, d->cal, sizeof(l->cal));
+    memcpy(l->cal_n, d->cal_n, sizeof(l->cal_n));
+    memcpy(l->cal_done, d->cal_done, sizeof(l->cal_done));
 }

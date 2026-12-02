@@ -13,6 +13,7 @@ static const char *TAG = "sounder";
 
 static TaskHandle_t s_task;
 static volatile bool s_active;
+static volatile int64_t s_probe_deadline_us;
 
 static void sounder_task(void *arg)
 {
@@ -33,6 +34,11 @@ static void sounder_task(void *arg)
             last_log = esp_timer_get_time();
             sent = 0;
             fails = 0;
+            continue;
+        }
+        if (s_probe_deadline_us != 0 && esp_timer_get_time() > s_probe_deadline_us) {
+            ESP_LOGW(TAG, "probe watchdog expired, stopping");
+            sounder_set_active(false);
             continue;
         }
         pkt.seq++;
@@ -65,6 +71,7 @@ esp_err_t sounder_init(void)
 
 void sounder_set_active(bool on)
 {
+    s_probe_deadline_us = 0;
     if (on == s_active) {
         return;
     }
@@ -73,4 +80,16 @@ void sounder_set_active(bool on)
     if (on) {
         xTaskNotifyGive(s_task);
     }
+}
+
+void sounder_probe_start(uint32_t duration_s)
+{
+    sounder_set_active(true);
+    s_probe_deadline_us = esp_timer_get_time() + ((int64_t)duration_s + 5) * 1000000;
+}
+
+void sounder_probe_stop(void)
+{
+    s_probe_deadline_us = 0;
+    sounder_set_active(false);
 }

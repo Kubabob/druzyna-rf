@@ -15,3 +15,7 @@ esp_err_t store_calib_erase(const uint8_t tx_mac[6]);
 
 bool store_gateway_get(void);
 esp_err_t store_gateway_set(bool on);
+
+/* Print the calibrations persisted in NVS, independent of the RAM session
+ * cache. Returns the number of valid blobs found. */
+int store_calib_list(void);

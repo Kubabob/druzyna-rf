@@ -13,6 +13,7 @@
 #include "freertos/task.h"
 #include "sdkconfig.h"
 
+#include "calib.h"
 #include "csi_dsp.h"
 #include "csi_frame.h"
 #include "mesh_discovery.h"
@@ -21,7 +22,7 @@
 
 static const char *TAG = "csi_node";
 
-#define CMD_QUEUE_LEN 8
+#define CMD_QUEUE_LEN 16
 #define POLL_LAG_US   20000
 #define PHASE_RECAL   0xFF
 
@@ -33,6 +34,7 @@ typedef struct {
 typedef enum {
     CMD_ROLE,
     CMD_CTRL,
+    CMD_CAL,
 } cmd_kind_t;
 
 typedef struct {
@@ -40,6 +42,7 @@ typedef struct {
     bool is_coord;
     uint8_t mac[6];
     msg_ctrl_t ctrl;
+    msg_cal_ctrl_t cal;
 } node_cmd_t;
 
 static QueueHandle_t s_frames;
@@ -66,6 +69,50 @@ static uint32_t s_result_seq;
 static int32_t s_rssi_sum;
 static uint32_t s_rssi_n;
 static dsp_state_t s_last_state = DSP_STATE_UNCALIBRATED;
+
+/* Round-robin calibration state. */
+static dsp_cal_link_t s_links[DSP_CAL_MAX_LINKS];
+static bool s_cal_session_active;
+static bool s_cal_active;
+static uint32_t s_cal_session;
+static uint16_t s_cal_slot;
+static uint16_t s_cal_last_slot = 0xFFFF;
+static dsp_phase_t s_cal_phase;
+static uint8_t s_cal_target[6];
+static uint8_t s_calib_tx[6];
+static bool s_probe_sounding;
+
+static dsp_cal_link_t *cal_link_get(const uint8_t mac[6], bool create)
+{
+    dsp_cal_link_t *free_slot = NULL;
+    for (int i = 0; i < DSP_CAL_MAX_LINKS; i++) {
+        if (s_links[i].used && memcmp(s_links[i].tx_mac, mac, 6) == 0) {
+            return &s_links[i];
+        }
+        if (!s_links[i].used && free_slot == NULL) {
+            free_slot = &s_links[i];
+        }
+    }
+    if (!create || free_slot == NULL) {
+        return NULL;
+    }
+    dsp_cal_link_clear(free_slot);
+    free_slot->used = true;
+    memcpy(free_slot->tx_mac, mac, 6);
+    return free_slot;
+}
+
+static void cal_links_clear(void)
+{
+    for (int i = 0; i < DSP_CAL_MAX_LINKS; i++) {
+        dsp_cal_link_clear(&s_links[i]);
+    }
+}
+
+static void set_capture(bool on, const uint8_t *filter);
+static void cal_send_report(uint8_t event, uint8_t phase, uint8_t status, uint16_t n_windows,
+                            const dsp_calib_t *c);
+static void cal_stop_local(bool clear_links);
 
 static void csi_cb(void *ctx, wifi_csi_info_t *info)
 {
@@ -166,18 +213,20 @@ static void send_to_gateway(const void *msg, int len)
     }
 }
 
-static void report(uint8_t event, uint8_t phase, uint8_t status, uint16_t n_windows,
-                   const dsp_calib_t *c)
+static void cal_send_report(uint8_t event, uint8_t phase, uint8_t status, uint16_t n_windows,
+                            const dsp_calib_t *c)
 {
     msg_cal_report_t r = {
         .hdr = {.type = MSG_CAL_REPORT, .version = PROTO_VERSION},
-        .nonce = s_last_nonce,
+        .session = s_cal_session,
+        .slot_id = s_cal_slot,
         .event = event,
         .phase = phase,
         .status = status,
         .n_windows = n_windows,
     };
-    memcpy(r.tx_mac, s_tx, 6);
+    memcpy(r.rx_mac, s_own, 6);
+    memcpy(r.tx_mac, s_calib_tx, 6);
     if (c != NULL) {
         r.n_active = c->n_active;
         r.p_thr = c->p_thr;
@@ -188,16 +237,35 @@ static void report(uint8_t event, uint8_t phase, uint8_t status, uint16_t n_wind
         r.m_thr = c->m_thr;
         r.m_auc = c->m_auc;
     }
-    send_to_gateway(&r, sizeof(r));
+    esp_err_t err = mesh_send(NULL, &r, sizeof(r));
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "calibration report broadcast failed: %s", esp_err_to_name(err));
+    }
+    calib_on_local_report(&r);
+}
+
+/* Legacy single-link path is no longer driven from the console, but keep the
+ * helper so the old control handler still compiles. */
+static void report(uint8_t event, uint8_t phase, uint8_t status, uint16_t n_windows,
+                   const dsp_calib_t *c)
+{
+    memcpy(s_calib_tx, s_tx, 6);
+    s_cal_session = s_last_nonce;
+    s_cal_slot = 0;
+    cal_send_report(event, phase, status, n_windows, c);
 }
 
 static void on_dsp_event(void *ctx, const dsp_event_t *ev)
 {
-    if (s_is_coord) {
+    (void)ctx;
+    if (s_is_coord && !s_cal_active) {
         return;
     }
     switch (ev->kind) {
     case DSP_EV_TICK: {
+        if (s_cal_active || s_cal_session_active) {
+            break;
+        }
         msg_result_t r = {
             .hdr = {.type = MSG_RESULT, .version = PROTO_VERSION},
             .seq = s_result_seq++,
@@ -221,9 +289,21 @@ static void on_dsp_event(void *ctx, const dsp_event_t *ev)
         break;
     }
     case DSP_EV_PHASE_DONE:
-        ESP_LOGI(TAG, "calibration phase %s done: status=%d windows=%u", dsp_phase_name(ev->phase),
-                 ev->status, ev->n_windows);
-        report(CAL_EV_PHASE, ev->phase, ev->status, ev->n_windows, NULL);
+        if (s_cal_active) {
+            dsp_cal_link_t *l = cal_link_get(s_cal_target, true);
+            if (l != NULL) {
+                dsp_cal_export(&s_dsp, l);
+            }
+            s_cal_active = false;
+            ESP_LOGI(TAG, "cal slot %s " MACSTR " done: status=%d windows=%u", dsp_phase_name(s_cal_phase),
+                     MAC2STR(s_cal_target), ev->status, ev->n_windows);
+            cal_send_report(CAL_EV_SLOT_DONE, (uint8_t)s_cal_phase, ev->status, ev->n_windows,
+                            l != NULL ? &l->work : NULL);
+        } else {
+            ESP_LOGI(TAG, "calibration phase %s done: status=%d windows=%u", dsp_phase_name(ev->phase),
+                     ev->status, ev->n_windows);
+            report(CAL_EV_PHASE, ev->phase, ev->status, ev->n_windows, NULL);
+        }
         break;
     case DSP_EV_RECAL_DONE:
         ESP_LOGI(TAG, "recalibration done: status=%d", ev->status);
@@ -248,8 +328,229 @@ static void set_capture(bool on, const uint8_t *filter)
     portEXIT_CRITICAL(&s_mux);
 }
 
+static void cal_stop_local(bool clear_links)
+{
+    s_cal_active = false;
+    s_cal_session_active = false;
+    if (s_probe_sounding) {
+        sounder_probe_stop();
+        s_probe_sounding = false;
+    }
+    if (s_is_coord) {
+        set_capture(false, NULL);
+        sounder_set_active(true);
+        dsp_reset(&s_dsp, NULL);
+    } else {
+        sounder_set_active(false);
+        dsp_calib_t cal;
+        bool have = store_calib_load(s_tx, &cal);
+        dsp_reset(&s_dsp, have ? &cal : NULL);
+        s_holdoff_until = esp_timer_get_time() + (int64_t)CONFIG_ROLE_HOLDOFF_MS * 1000;
+        set_capture(true, s_tx);
+    }
+    if (clear_links) {
+        cal_links_clear();
+    }
+}
+
+static void cal_start_slot(const msg_cal_ctrl_t *m)
+{
+    if (memcmp(m->target, s_own, 6) == 0) {
+        /* This node is the sounder for the slot. */
+        return;
+    }
+    if (m->slot_id == s_cal_last_slot) {
+        return;
+    }
+    if (s_cal_active) {
+        /* A previous slot did not close cleanly; drop it. */
+        s_cal_active = false;
+    }
+    s_cal_last_slot = m->slot_id;
+    s_cal_session = m->session;
+    s_cal_slot = m->slot_id;
+    s_cal_phase = (dsp_phase_t)m->phase;
+    memcpy(s_cal_target, m->target, 6);
+    memcpy(s_calib_tx, m->target, 6);
+
+    if (m->phase >= DSP_PHASE_COUNT) {
+        cal_send_report(CAL_EV_ERROR, m->phase, DSP_ERR_FEW_WINDOWS, 0, NULL);
+        return;
+    }
+
+    dsp_cal_link_t *l = cal_link_get(m->target, true);
+    if (l == NULL) {
+        cal_send_report(CAL_EV_ERROR, m->phase, DSP_ERR_NO_FRAMES, 0, NULL);
+        return;
+    }
+
+    if (s_cal_phase == DSP_PHASE_EMPTY) {
+        /* A new empty phase replaces any previous data for this link. */
+        dsp_cal_link_clear(l);
+        l->used = true;
+        memcpy(l->tx_mac, m->target, 6);
+        dsp_reset(&s_dsp, NULL);
+    } else {
+        dsp_cal_import(&s_dsp, l);
+    }
+
+    dsp_status_t st = dsp_start_phase(&s_dsp, s_cal_phase, esp_timer_get_time(), m->duration_s);
+    if (st != DSP_OK) {
+        ESP_LOGW(TAG, "cal slot %s " MACSTR " start failed: %d", dsp_phase_name(s_cal_phase),
+                 MAC2STR(s_cal_target), st);
+        cal_send_report(CAL_EV_ERROR, m->phase, st, 0, NULL);
+        return;
+    }
+
+    s_cal_active = true;
+    set_capture(true, s_cal_target);
+    if (s_is_coord) {
+        sounder_set_active(false);
+    }
+    ESP_LOGI(TAG, "cal slot %s " MACSTR " started for %u s", dsp_phase_name(s_cal_phase),
+             MAC2STR(s_cal_target), m->duration_s);
+}
+
+static void cal_finalize(const msg_cal_ctrl_t *m)
+{
+    if (memcmp(m->target, s_own, 6) == 0) {
+        return;
+    }
+    dsp_cal_link_t *l = cal_link_get(m->target, false);
+    if (l == NULL) {
+        cal_send_report(CAL_EV_ERROR, 0xFF, DSP_ERR_MISSING_PHASE, 0, NULL);
+        return;
+    }
+
+    s_cal_session = m->session;
+    s_cal_slot = 0;
+    memcpy(s_calib_tx, m->target, 6);
+
+    uint16_t n_windows = 0;
+    for (int p = 0; p < DSP_PHASE_COUNT; p++) {
+        n_windows += l->cal_n[p];
+    }
+    if (l->finalized) {
+        /* A retransmitted finalize gets the stored result again. */
+        cal_send_report(CAL_EV_LINK, 0xFF, DSP_OK, n_windows, &l->work);
+        return;
+    }
+    dsp_cal_import(&s_dsp, l);
+
+    dsp_calib_t c;
+    dsp_status_t st = dsp_compute_calib(&s_dsp, &c);
+    if (st == DSP_OK) {
+        esp_err_t err = store_calib_save(m->target, &c);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "saving calibration failed: %s", esp_err_to_name(err));
+            st = DSP_ERR_NO_FRAMES;
+        } else {
+            l->work = c;
+            l->finalized = true;
+            ESP_LOGI(TAG, "calibrated " MACSTR ": presence thr %.4f, motion %s thr %.4f auc %.2f use=%u",
+                     MAC2STR(m->target), c.p_thr, dsp_feat_name(c.m_feat), c.m_thr, c.m_auc, c.m_use);
+        }
+    }
+    cal_send_report(CAL_EV_LINK, 0xFF, st, n_windows, st == DSP_OK ? &c : NULL);
+}
+
+static void handle_cal_ctrl(const msg_cal_ctrl_t *m)
+{
+    if (m->cmd == CAL_SESSION_START) {
+        if (s_cal_session_active && m->session == s_cal_session) {
+            return;
+        }
+        cal_stop_local(true);
+        s_cal_session = m->session;
+        s_cal_session_active = true;
+        s_cal_active = false;
+        s_cal_last_slot = 0xFFFF;
+        cal_links_clear();
+        ESP_LOGI(TAG, "calibration session %lu started", (unsigned long)m->session);
+        return;
+    }
+    if (!s_cal_session_active) {
+        /* A node that missed the session-start broadcast can still join. */
+        s_cal_session = m->session;
+        s_cal_session_active = true;
+        s_cal_last_slot = 0xFFFF;
+        cal_links_clear();
+    } else if (m->session != s_cal_session) {
+        return;
+    }
+
+    switch (m->cmd) {
+    case CAL_PROBE_START:
+        if (memcmp(m->target, s_own, 6) == 0) {
+            if (!s_probe_sounding) {
+                s_probe_sounding = true;
+                sounder_probe_start(m->duration_s);
+                set_capture(false, NULL);
+            }
+            memcpy(s_calib_tx, s_own, 6);
+            s_cal_slot = m->slot_id;
+            /* Also resend on duplicates: the first broadcast may have been
+             * sent while the radio was busy switching to transmit. */
+            cal_send_report(CAL_EV_PROBE_START, 0xFF, DSP_OK, 0, NULL);
+        } else {
+            if (s_probe_sounding) {
+                s_probe_sounding = false;
+                sounder_probe_stop();
+            }
+            if (s_is_coord) {
+                sounder_set_active(false);
+            }
+            set_capture(true, m->target);
+        }
+        break;
+    case CAL_SLOT:
+        if (memcmp(m->target, s_own, 6) != 0 && s_probe_sounding) {
+            s_probe_sounding = false;
+            sounder_probe_stop();
+        }
+        cal_start_slot(m);
+        break;
+    case CAL_PROBE_STOP:
+        if (memcmp(m->target, s_own, 6) == 0) {
+            if (!s_probe_sounding) {
+                break;
+            }
+            s_probe_sounding = false;
+            sounder_probe_stop();
+            set_capture(false, NULL);
+            memcpy(s_calib_tx, s_own, 6);
+            cal_send_report(CAL_EV_PROBE_STOP, 0xFF, DSP_OK, 0, NULL);
+        } else if (!s_is_coord) {
+            set_capture(true, s_tx);
+        }
+        break;
+    case CAL_FINALIZE:
+        cal_finalize(m);
+        break;
+    case CAL_SESSION_ABORT:
+        if (!s_cal_session_active && !s_cal_active && !s_probe_sounding) {
+            break;
+        }
+        ESP_LOGW(TAG, "calibration session aborted");
+        cal_stop_local(true);
+        break;
+    case CAL_SESSION_DONE:
+        if (!s_cal_session_active && !s_cal_active && !s_probe_sounding) {
+            break;
+        }
+        ESP_LOGI(TAG, "calibration session finished");
+        cal_stop_local(false);
+        break;
+    default:
+        break;
+    }
+}
+
 static void handle_role(const node_cmd_t *c)
 {
+    if (s_cal_session_active || s_cal_active || s_probe_sounding) {
+        cal_stop_local(true);
+    }
     s_is_coord = c->is_coord;
     memcpy(s_tx, c->mac, 6);
     s_last_state = DSP_STATE_UNCALIBRATED;
@@ -344,6 +645,12 @@ static void dsp_task(void *arg)
 #if CONFIG_CSI_RAW_DUMP
             raw_dump(&slot);
 #endif
+            if (s_cal_active) {
+                if (memcmp(slot.hdr.tx_mac, s_cal_target, 6) == 0) {
+                    dsp_push(&s_dsp, (int64_t)slot.hdr.ts_us, slot.iq, slot.hdr.iq_len);
+                }
+                continue;
+            }
             if (s_is_coord || (int64_t)slot.hdr.ts_us < s_holdoff_until ||
                 memcmp(slot.hdr.tx_mac, s_tx, 6) != 0) {
                 continue;
@@ -357,13 +664,15 @@ static void dsp_task(void *arg)
         while (xQueueReceive(s_cmds, &c, 0) == pdTRUE) {
             if (c.kind == CMD_ROLE) {
                 handle_role(&c);
+            } else if (c.kind == CMD_CAL) {
+                handle_cal_ctrl(&c.cal);
             } else {
                 handle_ctrl(&c.ctrl);
             }
         }
 
         int64_t now = esp_timer_get_time();
-        if (!s_is_coord) {
+        if (!s_is_coord || s_cal_active) {
             dsp_poll(&s_dsp, now - POLL_LAG_US);
         }
 
@@ -406,6 +715,18 @@ static void on_ctrl(const uint8_t src[6], const uint8_t *data, int len, int8_t r
     csi_node_ctrl(&m);
 }
 
+static void on_cal_ctrl(const uint8_t src[6], const uint8_t *data, int len, int8_t rssi)
+{
+    if (len != sizeof(msg_cal_ctrl_t)) {
+        return;
+    }
+    node_cmd_t c = {.kind = CMD_CAL};
+    memcpy(&c.cal, data, sizeof(c.cal));
+    if (xQueueSend(s_cmds, &c, 0) != pdTRUE) {
+        ESP_LOGW(TAG, "calibration command queue full, dropping cmd %u", c.cal.cmd);
+    }
+}
+
 esp_err_t csi_node_init(void)
 {
     s_frames = xQueueCreate(CONFIG_CSI_RX_QUEUE_LEN, sizeof(csi_slot_t));
@@ -427,8 +748,39 @@ esp_err_t csi_node_init(void)
     if (err != ESP_OK) {
         return err;
     }
+    err = mesh_register_handler(MSG_CAL_CTRL, on_cal_ctrl);
+    if (err != ESP_OK) {
+        return err;
+    }
     mesh_on_role_change(on_role);
     return ESP_OK;
+}
+
+void csi_node_cal_status(void)
+{
+    int used = 0;
+    for (int i = 0; i < DSP_CAL_MAX_LINKS; i++) {
+        if (s_links[i].used) {
+            used++;
+        }
+    }
+    printf("cal links: %d cached\n", used);
+    for (int i = 0; i < DSP_CAL_MAX_LINKS; i++) {
+        const dsp_cal_link_t *l = &s_links[i];
+        if (!l->used) {
+            continue;
+        }
+        printf("  " MACSTR " empty=%u still=%u walk=%u finalized=%u windows=%u\n",
+               MAC2STR(l->tx_mac), l->cal_done[DSP_PHASE_EMPTY], l->cal_done[DSP_PHASE_STILL],
+               l->cal_done[DSP_PHASE_WALK], l->finalized,
+               (unsigned)(l->cal_n[DSP_PHASE_EMPTY] + l->cal_n[DSP_PHASE_STILL] +
+                          l->cal_n[DSP_PHASE_WALK]));
+    }
+    int nvs = store_calib_list();
+    if (used == 0 && nvs > 0) {
+        printf("  (the RAM session cache is empty after reboot; NVS links are loaded on demand)\n");
+    }
+    fflush(stdout);
 }
 
 esp_err_t csi_node_start(void)

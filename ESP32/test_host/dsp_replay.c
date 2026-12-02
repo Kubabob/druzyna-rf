@@ -92,10 +92,12 @@ int main(int argc, char **argv)
         fprintf(stderr, "bad mac\n");
         return 2;
     }
-    uint32_t dur = argc > 3 ? (uint32_t)atoi(argv[3]) : 60;
+    bool link_mode = argc > 3 && strcmp(argv[3], "--link") == 0;
+    uint32_t dur = (argc > 3 && !link_mode) ? (uint32_t)atoi(argv[3]) : 60;
     frames = malloc(sizeof(frame_t) * 20000);
     static dsp_block_t blocks[2];
     static dsp_t d;
+    static dsp_cal_link_t link;
     dsp_params_t p;
     dsp_params_default(&p);
     dsp_init(&d, &p, &blocks[0], &blocks[1], on_event, NULL);
@@ -108,6 +110,16 @@ int main(int argc, char **argv)
         load(path, rx);
         int64_t t0 = frames[0].ts_us;
         printf("# %s frames=%d\n", names[ph], n_frames);
+        if (link_mode) {
+            if (ph == 0) {
+                dsp_cal_link_clear(&link);
+                link.used = true;
+                memcpy(link.tx_mac, (uint8_t[6]){0}, 6);
+                dsp_reset(&d, NULL);
+            } else {
+                dsp_cal_import(&d, &link);
+            }
+        }
         int st = dsp_start_phase(&d, ph, t0, dur);
         if (st != DSP_OK) {
             printf("start failed %d\n", st);
@@ -118,9 +130,19 @@ int main(int argc, char **argv)
         }
         end = t0 + (int64_t)(dur + 1) * 1000000;
         dsp_poll(&d, end);
+        if (link_mode) {
+            dsp_cal_export(&d, &link);
+        }
     }
     dsp_calib_t c;
-    int st = dsp_finish(&d, &c);
+    int st;
+    if (link_mode) {
+        dsp_cal_import(&d, &link);
+        st = dsp_compute_calib(&d, &c);
+        dsp_reset(&d, &c);
+    } else {
+        st = dsp_finish(&d, &c);
+    }
     printf("FINISH status=%d n_sc=%u n_active=%u p_thr=%.6f p_lo=%.6f p_hi=%.6f m_feat=%s m_thr=%.6f m_auc=%.4f use=%u\n",
            st, c.n_sc, c.n_active, c.p_thr, c.p_lo, c.p_hi, dsp_feat_name(c.m_feat), c.m_thr, c.m_auc, c.m_use);
     if (st != DSP_OK) {

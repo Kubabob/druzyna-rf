@@ -28,18 +28,34 @@ Limits: full mesh only (no forwarding), at most 8 peers, 2.4 GHz channel fixed a
 
 ## Console (UART, 921600 baud)
 
-On any node: `status`, `gw on|off`, `help`. On the gateway also:
+On any node: `status`, `gw on|off`, `help`, and the calibration commands. The
+round-robin session is orchestrated by the coordinator (lowest MAC), so run it
+on the coordinator's UART.
 
 ```
-calib empty [s]     # leave the room
-calib still [s]     # sit still
-calib walk [s]      # walk around
-calib finish        # compute thresholds, every receiver stores them in NVS
-calib abort | calib clear
-recal [s]           # refresh the empty-room reference only
+calib start [s]       # snapshot peers, start a session (default 20 s/phase)
+calib phase empty     # every target takes a turn; operator leaves the room
+calib phase still     # every target takes a turn; operator sits still
+calib phase walk      # every target takes a turn; operator walks
+calib finalize        # compute and store every directed link
+calib abort           # stop the session and restore normal roles
+calib status          # session state plus locally cached links
 ```
 
-`csi_host/gateway.py PORT calib` runs the three phases with prompts. `gateway.py PORT` prints the room state.
+With 3 boards the session is 9 slots (3 targets × 3 phases), but the operator
+only changes state once per phase. During a non-coordinator target's slot the
+coordinator pauses and probes that target; for the coordinator's own slot it
+sounds normally, then pauses briefly so receiver reports get through.
+
+`csi_host/gateway.py PORT calib` runs the session with prompts. `gateway.py
+PORT` prints the room state. Set `gw on` on the coordinator so the normal
+`#J:state` lines and the calibration `#J:cal` lines share one UART.
+
+`calib status` prints two things: `cal links` is the **RAM cache** used during
+the current round-robin session, and `nvs links` is the persistent per-link
+calibration. After a reboot `cal links` is empty by design; the stored links
+are loaded on demand when the node acts as a receiver. A coordinator does not
+load one because it is the sounder.
 
 Gateway output, one line per second:
 

@@ -1,6 +1,7 @@
 #include "store.h"
 
 #include <stdio.h>
+#include <string.h>
 
 #include "nvs.h"
 
@@ -8,7 +9,7 @@
 
 static void calib_key(const uint8_t mac[6], char key[16])
 {
-    snprintf(key, 16, "c%02x%02x%02x", mac[3], mac[4], mac[5]);
+    snprintf(key, 16, "c%02x%02x%02x%02x%02x%02x", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
 }
 
 bool store_calib_load(const uint8_t tx_mac[6], dsp_calib_t *c)
@@ -87,4 +88,37 @@ esp_err_t store_gateway_set(bool on)
     }
     nvs_close(h);
     return err;
+}
+
+int store_calib_list(void)
+{
+    nvs_handle_t h;
+    if (nvs_open(NS, NVS_READONLY, &h) != ESP_OK) {
+        printf("nvs links: 0\n");
+        return 0;
+    }
+
+    nvs_iterator_t it = NULL;
+    esp_err_t res = nvs_entry_find_in_handle(h, NVS_TYPE_BLOB, &it);
+    int n = 0;
+    while (res == ESP_OK) {
+        nvs_entry_info_t info;
+        nvs_entry_info(it, &info);
+        if (info.key[0] == 'c' && strlen(info.key) == 13) {
+            dsp_calib_t c;
+            size_t len = sizeof(c);
+            if (nvs_get_blob(h, info.key, &c, &len) == ESP_OK && len == sizeof(c) &&
+                dsp_calib_valid(&c)) {
+                printf("  nvs %s: p_thr=%.5f m=%s thr=%.5f auc=%.2f use=%u n_active=%u\n",
+                       info.key + 1, c.p_thr, dsp_feat_name((dsp_feat_id_t)c.m_feat), c.m_thr,
+                       c.m_auc, c.m_use, c.n_active);
+                n++;
+            }
+        }
+        res = nvs_entry_next(&it);
+    }
+    nvs_release_iterator(it);
+    nvs_close(h);
+    printf("nvs links: %d\n", n);
+    return n;
 }
