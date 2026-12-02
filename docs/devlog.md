@@ -74,3 +74,15 @@ Poszła iskra do ESP32, od tego czasu dziwnie sie zachowuje...
 ### Komunikacja ESP -> dashboard
 
 Pomyślnie przekierowano ramki danych do dashboarda
+
+## 0115
+
+### Drzemka
+
+Drzemka
+
+## 0215
+
+### Wracamy do kodowania
+
+W miedzyczasie udalo sie zrobic dzialanie rekalibracji, próbujemy teraz zmergować WifiSensing + Mesh + Rekalibracje + Udp zeby szlo do dashboard
