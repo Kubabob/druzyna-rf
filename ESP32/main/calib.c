@@ -94,19 +94,21 @@ static const char *phase_name(uint8_t phase)
 
 static void print_report(const msg_cal_report_t *r)
 {
+    /* Built first and printed with one call, so no other output lands mid-line. */
+    char extra[200] = "";
+    if (r->event == CAL_EV_LINK && r->status == DSP_OK) {
+        snprintf(extra, sizeof(extra),
+                 ",\"n_active\":%u,\"p_thr\":%.5f,\"p_lo\":%.5f,\"p_hi\":%.5f,"
+                 "\"m_feat\":\"%s\",\"m_thr\":%.5f,\"m_auc\":%.3f,\"m_use\":%u",
+                 r->n_active, r->p_thr, r->p_lo, r->p_hi, dsp_feat_name((dsp_feat_id_t)r->m_feat),
+                 r->m_thr, r->m_auc, r->m_use);
+    }
     printf("#J:{\"t\":%lld,\"ev\":\"cal\",\"session\":%lu,\"slot\":%u,\"event\":\"%s\","
            "\"phase\":\"%s\",\"rx\":\"" MACSTR "\",\"tx\":\"" MACSTR "\",\"status\":\"%s\","
-           "\"windows\":%u",
+           "\"windows\":%u%s}\n",
            (long long)esp_timer_get_time() / 1000, (unsigned long)r->session, r->slot_id,
            event_name(r->event), phase_name(r->phase), MAC2STR(r->rx_mac), MAC2STR(r->tx_mac),
-           status_name(r->status), r->n_windows);
-    if (r->event == CAL_EV_LINK && r->status == DSP_OK) {
-        printf(",\"n_active\":%u,\"p_thr\":%.5f,\"p_lo\":%.5f,\"p_hi\":%.5f,"
-               "\"m_feat\":\"%s\",\"m_thr\":%.5f,\"m_auc\":%.3f,\"m_use\":%u",
-               r->n_active, r->p_thr, r->p_lo, r->p_hi, dsp_feat_name((dsp_feat_id_t)r->m_feat),
-               r->m_thr, r->m_auc, r->m_use);
-    }
-    printf("}\n");
+           status_name(r->status), r->n_windows, extra);
     fflush(stdout);
 }
 

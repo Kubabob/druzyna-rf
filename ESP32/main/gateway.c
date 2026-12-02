@@ -170,29 +170,15 @@ int gateway_state_json(char *buf, size_t len)
     return ((size_t)n >= len) ? -1 : n;
 }
 
+/* One printf per line: separate calls let other tasks' output land mid-line. */
 static void print_state(void)
 {
-    node_entry_t nodes[MAX_NODES];
-    uint8_t tx[6];
-    int64_t t = now_ms();
-    const char *room = gateway_room_name(snapshot_state(nodes, tx));
-
-    printf(JSON_PREFIX "{\"t\":%lld,\"ev\":\"state\",\"tx\":\"" MACSTR "\",\"state\":\"%s\",\"nodes\":[",
-           (long long)t, MAC2STR(tx), room);
-    bool first = true;
-    for (int i = 0; i < MAX_NODES; i++) {
-        if (!nodes[i].used) {
-            continue;
-        }
-        const msg_result_t *r = &nodes[i].r;
-        printf("%s{\"rx\":\"" MACSTR "\",\"tx\":\"" MACSTR "\",\"state\":\"%s\",\"pr\":%.2f,\"mr\":%.2f,"
-               "\"n\":%u,\"rssi\":%d,\"cal\":%d,\"mu\":%d}",
-               first ? "" : ",", MAC2STR(nodes[i].mac), MAC2STR(r->tx_mac),
-               dsp_state_name((dsp_state_t)r->state), r->pr_q8 / 256.0f, r->mr_q8 / 256.0f, r->n_frames,
-               r->rssi, !!(r->flags & RESULT_FLAG_CALIBRATED), !!(r->flags & RESULT_FLAG_MOTION_USE));
-        first = false;
+    char buf[1700];
+    if (gateway_state_json(buf, sizeof(buf)) < 0) {
+        ESP_LOGW(TAG, "state line does not fit the buffer");
+        return;
     }
-    printf("]}\n");
+    printf(JSON_PREFIX "%s\n", buf);
 }
 
 static void output_task(void *arg)
@@ -258,13 +244,12 @@ static void handle_line(char *line)
         mesh_own_mac(own);
         bool self = mesh_coordinator(coord);
         bool has_gw = mesh_gateway(gw);
-        printf("self " MACSTR " role %s, coordinator " MACSTR ", gateway ", MAC2STR(own),
-               self ? "SOUNDER" : "RECEIVER", MAC2STR(coord));
+        char gws[32] = "unknown";
         if (has_gw) {
-            printf(MACSTR "%s\n", MAC2STR(gw), s_gateway ? " (self)" : "");
-        } else {
-            printf("unknown\n");
+            snprintf(gws, sizeof(gws), MACSTR "%s", MAC2STR(gw), s_gateway ? " (self)" : "");
         }
+        printf("self " MACSTR " role %s, coordinator " MACSTR ", gateway %s\n", MAC2STR(own),
+               self ? "SOUNDER" : "RECEIVER", MAC2STR(coord), gws);
         if (s_gateway) {
             print_state();
         }
@@ -373,10 +358,10 @@ esp_err_t gateway_start(void)
         return ESP_ERR_NO_MEM;
     }
 
-    if (xTaskCreate(console_task, "console", 4096, NULL, 3, NULL) != pdPASS) {
+    if (xTaskCreate(console_task, "console", 6144, NULL, 3, NULL) != pdPASS) {
         return ESP_ERR_NO_MEM;
     }
-    if (s_gateway && xTaskCreate(output_task, "gw_out", 4096, NULL, 4, NULL) != pdPASS) {
+    if (s_gateway && xTaskCreate(output_task, "gw_out", 6144, NULL, 4, NULL) != pdPASS) {
         return ESP_ERR_NO_MEM;
     }
     ESP_LOGI(TAG, "console ready%s, type 'help'", s_gateway ? " (gateway)" : "");

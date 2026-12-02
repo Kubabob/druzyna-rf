@@ -62,7 +62,7 @@ static void line_done(void)
 static int tee_write(void *cookie, const char *buf, int n)
 {
     (void)cookie;
-    int w = fwrite(buf, 1, n, s_uart);
+    fwrite(buf, 1, n, s_uart);
     fflush(s_uart);
 
     for (int i = 0; i < n; i++) {
@@ -84,7 +84,9 @@ static int tee_write(void *cookie, const char *buf, int n)
             s_skip = true;  /* longer than any datagram we would send */
         }
     }
-    return w;
+    /* Always report the whole chunk as written: a short count makes newlib
+     * write it again, which would repeat the line on the UART and the queue. */
+    return n;
 }
 
 esp_err_t tee_init(void)
