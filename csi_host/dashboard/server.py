@@ -68,6 +68,8 @@ def make_handler(hub, cfg):
                 return self._events()
             if path == "/api/status":
                 return self._json(self._status())
+            if path == "/api/demo":
+                return self._json(hub.demo.info())
             name = "index.html" if path == "/" else path.removeprefix("/static/")
             f = (STATIC / name).resolve()
             if not f.is_file() or STATIC.resolve() not in f.parents:
@@ -128,6 +130,8 @@ def make_handler(hub, cfg):
             except (json.JSONDecodeError, ValueError):
                 return self._json({"error": "bad json"}, 400)
             try:
+                if path == "/api/demo":
+                    return set_demo(self, hub, body)
                 if path == "/api/cmd":
                     line = str(body.get("line", "")).strip()
                     if not line or "\n" in line:
@@ -168,6 +172,65 @@ def make_handler(hub, cfg):
             return self._json({"error": "not found"}, 404)
 
     return Handler
+
+
+def set_demo(h, hub, body):
+    s = str(body.get("state", "")).upper()
+    hub.set_demo(None if s == "LIVE" else s)
+    return h._json({"ok": True, **hub.demo.info()})
+
+
+def make_phone_handler(hub):
+    """Phone remote: only the demo page and its state endpoint, nothing that
+    reaches the mesh, so this one may listen on the LAN."""
+
+    class PhoneHandler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, fmt, *args):
+            pass
+
+        def _json(self, obj, code=200):
+            body = json.dumps(obj).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            path = self.path.split("?", 1)[0]
+            if path == "/api/demo":
+                return self._json(hub.demo.info())
+            if path not in ("/", "/phone"):
+                return self._json({"error": "not found"}, 404)
+            body = (STATIC / "phone.html").read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self):
+            if self.path.split("?", 1)[0] != "/api/demo":
+                return self._json({"error": "not found"}, 404)
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(n)) if n else {}
+                return set_demo(self, hub, body)
+            except (json.JSONDecodeError, ValueError) as e:
+                return self._json({"error": str(e)}, 400)
+
+    return PhoneHandler
+
+
+def serve_phone(hub, host, port):
+    httpd = ThreadingHTTPServer((host, port), make_phone_handler(hub))
+    httpd.daemon_threads = True
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    return httpd
 
 
 def serve(hub, cfg, host, port):

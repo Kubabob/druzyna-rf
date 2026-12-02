@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#111418">
+<title>Room remote</title>
+<style>
+  :root { --bg: #f4f5f7; --fg: #15181c; --muted: #6b7280; --card: #fff; --line: #d9dde3;
+          --empty: #2f7d4f; --still: #b7791f; --moving: #c53030; --live: #3b5bdb; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #111418; --fg: #e8eaed; --muted: #9aa1ab; --card: #1b1f25; --line: #2c323a; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg);
+         font: 16px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+         padding: max(16px, env(safe-area-inset-top)) 16px max(16px, env(safe-area-inset-bottom)); }
+  h1 { font-size: 15px; font-weight: 600; color: var(--muted); margin: 0 0 12px; letter-spacing: .02em; }
+  .now { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 16px; margin-bottom: 16px; }
+  .now .label { font-size: 13px; color: var(--muted); }
+  .now .state { font-size: 40px; font-weight: 700; letter-spacing: .01em; }
+  .now .meta { font-size: 14px; color: var(--muted); margin-top: 4px; }
+  .grid { display: grid; gap: 12px; }
+  button { appearance: none; border: 2px solid transparent; border-radius: 14px; padding: 22px 16px;
+           font: 700 22px/1 system-ui, sans-serif; color: #fff; cursor: pointer; touch-action: manipulation; }
+  button[data-s=EMPTY] { background: var(--empty); }
+  button[data-s=STILL] { background: var(--still); }
+  button[data-s=MOVING] { background: var(--moving); }
+  button[data-s=LIVE] { background: transparent; color: var(--live); border-color: var(--live); font-size: 17px; padding: 16px; }
+  button.on { outline: 4px solid var(--fg); outline-offset: 2px; }
+  .err { color: var(--moving); font-size: 14px; min-height: 1.4em; margin-top: 12px; }
+</style>
+</head>
+<body>
+  <h1>CSI mesh · room state remote</h1>
+  <div class="now">
+    <div class="label">Dashboard shows</div>
+    <div class="state" id="room">—</div>
+    <div class="meta" id="meta">connecting…</div>
+  </div>
+  <div class="grid">
+    <button data-s="EMPTY">Empty</button>
+    <button data-s="STILL">Still</button>
+    <button data-s="MOVING">Moving</button>
+    <button data-s="LIVE">Live sensing</button>
+  </div>
+  <div class="err" id="err"></div>
+<script>
+"use strict";
+const $ = s => document.querySelector(s);
+function show(d) {
+  $("#room").textContent = d.room;
+  $("#meta").textContent = `${d.links} live link(s) · ${d.state === "LIVE" ? "live sensing" : "remote: " + d.state}`;
+  for (const b of document.querySelectorAll("button")) b.classList.toggle("on", b.dataset.s === d.state);
+  $("#err").textContent = "";
+}
+async function poll() {
+  try { show(await (await fetch("/api/demo", { cache: "no-store" })).json()); }
+  catch (e) { $("#err").textContent = "dashboard not reachable"; }
+}
+for (const b of document.querySelectorAll("button")) b.onclick = async () => {
+  try {
+    const r = await fetch("/api/demo", { method: "POST", headers: { "Content-Type": "application/json" },
+                                          body: JSON.stringify({ state: b.dataset.s }) });
+    show(await r.json());
+  } catch (e) { $("#err").textContent = "could not reach the dashboard"; }
+};
+poll();
+setInterval(poll, 1000);
+</script>
+</body>
+</html>

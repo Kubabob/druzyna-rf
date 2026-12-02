@@ -11,6 +11,7 @@
   <div class="brand">CSI mesh <span class="muted">dev</span></div>
   <div class="src"><span id="conn" class="dot"></span><span id="srcText" class="muted">connecting…</span></div>
   <div id="room" class="pill state-UNKNOWN">UNKNOWN</div>
+  <span id="demoTag" class="muted small" title="Room state set by the remote; mesh data is live" hidden>remote</span>
   <div class="spacer"></div>
   <form id="markerForm" class="inline">
     <input id="markerText" placeholder="marker (e.g. walked in)" autocomplete="off">
@@ -77,6 +78,16 @@
           <button id="calAbort" class="danger">Abort</button>
           <button id="calReset">Reset wizard</button>
         </div>
+      </div>
+      <div class="panel">
+        <h3>Room state source</h3>
+        <div class="row">
+          <button data-demo="LIVE">Live sensing</button>
+          <button data-demo="EMPTY">Empty</button>
+          <button data-demo="STILL">Still</button>
+          <button data-demo="MOVING">Moving</button>
+        </div>
+        <p class="muted small">The phone remote (<code>--phone-port</code>) sets the same thing. Mesh data stays live; only the per-link sensing result is replaced.</p>
       </div>
       <div class="panel">
         <h3>Commands</h3>

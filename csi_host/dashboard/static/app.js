@@ -125,6 +125,7 @@ function handle(e) {
       dirty.mesh = true;
       break;
     case "recording": S.recording = e; dirty.rec = true; break;
+    case "demo": setDemo(e.state); break;
     case "aliases": S.aliases = e.aliases; dirty.sensing = dirty.mesh = dirty.aliases = true; break;
   }
 }
@@ -627,6 +628,13 @@ $("#rawForm").onsubmit = e => {
   const v = $("#rawCmd").value.trim();
   if (v) sendCmd(v).then(r => { if (r) $("#rawCmd").value = ""; });
 };
+function setDemo(state) {
+  $("#demoTag").hidden = state === "LIVE";
+  for (const b of $$("[data-demo]")) b.classList.toggle("primary", b.dataset.demo === state);
+}
+for (const b of $$("[data-demo]")) b.onclick = () => post("/api/demo", { state: b.dataset.demo }).then(r => { if (r) setDemo(r.state); });
+fetch("/api/demo").then(r => r.json()).then(d => setDemo(d.state)).catch(() => {});
+
 $("#calNext").onclick = wizardNext;
 $("#calAbort").onclick = () => {
   if (W.session != null || W.phase !== "idle") sendCmd("calib abort");

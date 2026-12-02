@@ -6,6 +6,8 @@ import time
 from collections import deque
 from pathlib import Path
 
+from .demo import Demo
+
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 LOG = re.compile(r"^([EWIDV]) \((\d+)\) ([^:]+): ?(.*)$")
 MAC = r"([0-9a-f]{2}(?::[0-9a-f]{2}){5})"
@@ -74,6 +76,7 @@ class Hub:
         self.source = None
         self.raw_csi_lines = 0
         self.status = {"ok": False, "text": "no source"}
+        self.demo = Demo()
 
     def _emit(self, events, raw=None):
         ts = time.time()
@@ -90,7 +93,16 @@ class Hub:
                         pass
 
     def ingest_json(self, m):
-        self._emit(parse_json(m), {"j": m})
+        shown = m
+        if m.get("ev") == "state":
+            shown = self.demo.apply(m)
+        elif m.get("ev") == "agg" and isinstance(m.get("snapshot"), dict):
+            shown = {**m, "snapshot": self.demo.apply(m["snapshot"])}
+        self._emit(parse_json(shown), {"j": m})
+
+    def set_demo(self, state):
+        self.demo.set(state)
+        self.publish({"type": "demo", **self.demo.info()})
 
     def ingest_text(self, line):
         if "#C:" in line:

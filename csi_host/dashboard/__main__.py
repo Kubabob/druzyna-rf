@@ -22,6 +22,10 @@ def main():
     ap.add_argument("--speed", type=float, default=1.0, help="replay speed factor")
     ap.add_argument("--host", default="127.0.0.1", help="HTTP bind address (default: localhost only)")
     ap.add_argument("--port", type=int, default=8080, help="HTTP port")
+    ap.add_argument("--phone-port", type=int,
+                    help="also serve the demo remote (room state buttons) on this port, on all interfaces")
+    ap.add_argument("--demo", choices=("EMPTY", "STILL", "MOVING"),
+                    help="start with this mocked room state instead of live sensing")
     ap.add_argument("--config", default=str(HERE / "config.json"))
     ap.add_argument("--recordings", default=str(HERE.parent / "recordings"))
     a = ap.parse_args()
@@ -50,7 +54,13 @@ def main():
         hub.set_source(make_source(d))
     except (ValueError, KeyError) as e:
         print(f"source: {e}", file=sys.stderr)
+    if a.demo:
+        hub.set_demo(a.demo)
     httpd = serve(hub, cfg, a.host, a.port)
+    if a.phone_port:
+        from .server import serve_phone
+        serve_phone(hub, "0.0.0.0", a.phone_port)
+        print(f"demo remote on http://<this host>:{a.phone_port}/ (all interfaces)", flush=True)
     print(f"dashboard on http://{a.host}:{a.port}/  source: {hub.source.describe() if hub.source else 'none'}",
           flush=True)
     try:

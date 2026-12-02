@@ -82,3 +82,17 @@ The server needs only `requirements.txt` (no web framework). It binds to localho
 UDP mode talks to the firmware uplink (`CONFIG_UPLINK_ENABLE`, see `ESP32/README.md`) through `udp_link.py`. It receives the gateway's console output and "agg" reports, and sends commands with an id, resending up to 3 times when no ack arrives within 1 s. Commands go to `--udp-dest IP:PORT`, or by default to the address the gateway sends from. The gateway only takes commands from its `UPLINK_HOST_IP`, so run the dashboard on that host. Pass `--udp-token` if the gateway has `UPLINK_CMD_TOKEN`. If the host firewall blocks the listen port (for example NixOS `networking.firewall`), either open it (`allowedUDPPorts = [ 5005 ]`) or pass `--udp-dest GATEWAY_IP:5005`: the link then sends first and keeps the firewall's connection tracking open with a blank datagram every 15 s. An older `dashboard/config.json` may still hold `udp_dest_port` 5006; set it to 0.
 
 `gateway.py udp:5005 calib` runs the same guided calibration over Wi-Fi (`--udp-dest`, `--udp-token` as above).
+
+### Demo mode (room state from a remote)
+
+For showing mesh renegotiation while sensing is still being tuned. The mesh data stays live: which receivers report, RSSI, frame counts, joins, leaves and coordinator changes. Only the sensing result of each live link (state and presence / motion ratios) comes from a remote control.
+
+```bash
+python -m dashboard --udp 5005 --udp-dest GATEWAY_IP:5005 --phone-port 8081 --demo EMPTY
+```
+
+- Open `http://LAPTOP_IP:8081/` on a phone on the same Wi-Fi: buttons Empty / Still / Moving / Live sensing. The Control tab has the same buttons, and the header shows "remote" while the state is set by hand.
+- The phone port serves only that page and `/api/demo`, nothing that reaches the mesh, so it listens on all interfaces. The main dashboard stays on localhost.
+- Open the port in the host firewall. NixOS: add `8081` to `networking.firewall.allowedTCPPorts` and rebuild, or for one session `sudo iptables -I nixos-fw -p tcp --dport 8081 -j nixos-fw-accept`.
+- The Mesh tab needs the gateway's log lines, so this branch builds with `CONFIG_UPLINK_MIRROR_ALL`.
+- Keep the gateway plugged in during the demo. Unplug other boards: when the coordinator goes, the mesh elects the next lowest MAC, and the dashboard shows the leave, the new coordinator and the links coming back.
