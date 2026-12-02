@@ -106,3 +106,7 @@ Rekonfiguracja mesha i kalibracja przechodzi pomyślnie, natomiast otrzymane pom
 ### Omamy
 
 Gdy zamykam oczy widzę falę elektromagnetyczne... esp32 wydają się być samoświadome... zaczynam przechodzić z dziedziny czasu w dziedzinę częstotliwości...
+
+## 0700
+
+### Po drugiej drzemce troche lepiej
