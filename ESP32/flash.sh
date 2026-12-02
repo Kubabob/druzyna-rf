@@ -26,4 +26,13 @@ else
 fi
 
 # The CP2102 boards were unreliable at 460800; 115200 always worked.
-"${esptool[@]}" --chip esp32 --port "$port" -b 115200 "$write_cmd" @flash_args
+# Even so, "Failed to start stub flasher" happens now and then and a plain
+# retry fixes it, so try a few times.
+for attempt in 1 2 3; do
+  if "${esptool[@]}" --chip esp32 --port "$port" -b 115200 "$write_cmd" @flash_args; then
+    exit 0
+  fi
+  echo "flash.sh: attempt $attempt failed" >&2
+  sleep 1
+done
+exit 1
