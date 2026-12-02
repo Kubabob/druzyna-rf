@@ -62,8 +62,16 @@ class UdpLink:
         line = f"{self.token + ' ' if self.token else ''}@{cid} {cmd}\n".encode()
         with self._lock:
             self._pending[cid] = [line, 1, time.time() + self.ack_timeout, cmd]
-        self._sock.sendto(line, dest)
+        self._sendto(line, dest)
         return cid
+
+    def _sendto(self, data, dest):
+        """Network errors (e.g. the host's Wi-Fi dropping) must not kill the link:
+        an unsent command is resent by _retry(), a keepalive by the next one."""
+        try:
+            self._sock.sendto(data, dest)
+        except OSError:
+            pass
 
     def _line(self, line):
         line = line.strip()
@@ -102,10 +110,10 @@ class UdpLink:
         dest = self.destination()
         if dest and now >= self._next_keepalive:
             self._next_keepalive = now + KEEPALIVE_S
-            self._sock.sendto(b"\n", dest)
+            self._sendto(b"\n", dest)
         for line in resend:
             if dest:
-                self._sock.sendto(line, dest)
+                self._sendto(line, dest)
         for cmd in failed:
             if self.on_fail:
                 self.on_fail(cmd)
@@ -117,7 +125,10 @@ class UdpLink:
             except socket.timeout:
                 data = None
             except OSError:
-                return
+                if self._stop.is_set():
+                    return
+                time.sleep(0.5)
+                data = None
             if data:
                 self.peer = addr
                 for line in data.decode("utf-8", "replace").splitlines():
