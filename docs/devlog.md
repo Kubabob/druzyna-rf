@@ -86,3 +86,23 @@ Drzemka
 ### Wracamy do kodowania
 
 W miedzyczasie udalo sie zrobic dzialanie rekalibracji, próbujemy teraz zmergować WifiSensing + Mesh + Rekalibracje + Udp zeby szlo do dashboard
+
+
+## 0330
+
+### Merge dotychczasowych featerów
+
+Udało się zmergować wszystkie feature, przechodzimy do flashowania esp i kalibracji
+
+## 0430
+
+### Kalibracja i testy
+
+Rekonfiguracja mesha i kalibracja przechodzi pomyślnie, natomiast otrzymane pomiary przestają robić sens
+
+
+## 0530
+
+### Omamy
+
+Gdy zamykam oczy widzę falę elektromagnetyczne... esp32 wydają się być samoświadome... zaczynam przechodzić z dziedziny czasu w dziedzinę częstotliwości...
