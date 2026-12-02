@@ -55,8 +55,10 @@ def parse_text(line):
 
 def parse_json(m):
     ev = m.get("ev")
-    if ev in ("state", "cal", "cmd"):
+    if ev in ("state", "cal"):
         return [{**m, "type": ev}]
+    if ev == "agg" and isinstance(m.get("snapshot"), dict):
+        return [{**m["snapshot"], "type": "state"}, {"type": "json", "data": {k: v for k, v in m.items() if k != "snapshot"}}]
     return [{"type": "json", "data": m}]
 
 

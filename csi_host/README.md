@@ -62,7 +62,7 @@ Browser UI that replaces the serial monitor for the mesh firmware. Run it from `
 
 ```bash
 python -m dashboard --serial /dev/ttyUSB0          # gateway node on USB
-python -m dashboard --udp 5005 --udp-dest IP:PORT  # gateway over WiFi (provisional format)
+python -m dashboard --udp 5005                     # gateway firmware uplink over WiFi (read-only)
 python -m dashboard --replay recordings/FILE.jsonl --speed 4
 python -m dashboard --fake                         # simulated gateway, no hardware
 ```
@@ -71,7 +71,7 @@ Tabs:
 
 - **Sensing**: one card per receiver with state, presence and motion ratios against the 1.0 / 0.85 thresholds, RSSI, and the latest calibration.
 - **Mesh**: topology, nodes with aliases, and join / leave / role events, as seen by the source node.
-- **Control**: guided calibration, recal, raw console commands, and calibration reports.
+- **Control**: guided round-robin calibration (`calib start`, three phases, `calib finalize`), raw console commands, and per-link calibration reports.
 - **Logs**: firmware log with level, tag and text filters.
 - **Settings**: source type, serial port, UDP listen port and command destination, aliases.
 
@@ -79,4 +79,4 @@ The header records sessions to `recordings/*.jsonl` and adds markers. Settings a
 
 The server needs only `requirements.txt` (no web framework). It binds to localhost by default because it can send commands to the mesh. Do not use `--host 0.0.0.0` on untrusted networks.
 
-UDP mode expects the gateway's console lines inside datagrams and sends commands as text lines. It will change to match the ESP-NOW + UDP transport when that is merged.
+UDP mode accepts the firmware uplink (`CONFIG_UPLINK_ENABLE`, see `ESP32/README.md`): one bare JSON `"ev":"agg"` report every `CONFIG_UPLINK_INTERVAL_S` seconds, whose `snapshot` is shown as room state. It also accepts datagrams with gateway console lines. The firmware uplink is one-way, so calibration and other commands need `--serial`. With the default 10 s interval, receiver cards show stale between reports.

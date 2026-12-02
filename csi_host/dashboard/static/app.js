@@ -7,7 +7,6 @@ const STALE_S = 5;
 const KEEP_S = 900;
 const LOG_KEEP = 5000;
 const LEVELS = { V: 0, D: 1, I: 2, W: 3, E: 4, "-": 2 };
-const CTRL = { 1: "calib phase", 2: "calib finish", 3: "calib abort", 4: "recal", 5: "calib clear" };
 const PHASES = ["empty", "still", "walk"];
 const PHASE_HINT = { empty: "Leave the room", still: "Sit or stand still in the room", walk: "Walk around the room" };
 
@@ -92,16 +91,16 @@ function handle(e) {
     case "cal": {
       S.calReports.push(e);
       if (S.calReports.length > 300) S.calReports.shift();
-      if (e.p_thr != null) S.calLatest.set(e.rx, e);
-      if (e.event === "clear") S.calLatest.delete(e.rx);
-      addConsole(e.ts, "", `[cal] ${short(e.rx)} ${e.event} ${e.phase} ${e.status}${e.windows ? " windows=" + e.windows : ""}`);
-      if (e.event === "finish" || e.event === "recal_done") addTimeline(e.ts, "cal", `${label(e.rx)} ${e.event} ${e.status}`);
+      if (e.event === "link" && e.p_thr != null) S.calLatest.set(`${e.rx}|${e.tx}`, e);
+      addConsole(e.ts, "", e.rx
+        ? `[cal] ${e.event} ${e.phase} ${short(e.rx)} -> ${short(e.tx)} ${e.status}${e.windows ? " windows=" + e.windows : ""}`
+        : `[cal] ${e.event}${e.phase ? " " + e.phase : ""}${e.targets != null ? " targets=" + e.targets : ""}${e.ok != null ? " ok=" + e.ok : ""}${e.links != null ? " links=" + e.links : ""}`);
+      if (["start", "phase_done", "done", "aborted"].includes(e.event)) addTimeline(e.ts, "cal", `calibration ${e.event}${e.phase ? " " + e.phase : ""}`);
+      if (e.event === "link") addTimeline(e.ts, "cal", `${label(e.rx)} -> ${label(e.tx)} link ${e.status}`);
+      wizardEvent(e);
       dirty.cal = dirty.sensing = dirty.wizard = true;
       break;
     }
-    case "cmd":
-      addConsole(e.ts, "", `[ack] ${CTRL[e.cmd] || "cmd " + e.cmd}${e.cmd === 1 ? " " + PHASES[e.phase] : ""}${e.duration ? " " + e.duration + " s" : ""} nonce=${e.nonce}`);
-      break;
     case "sent":
       addConsole(e.ts, "sent", `> ${e.line}${e.replayed ? " (replayed)" : ""}`);
       break;
@@ -306,7 +305,7 @@ function renderSensing() {
       t0, t1, yMax: -1e9, yMaxAuto: true, markers: S.markers,
       series: [{ color: "--pr", pts: l.data.map(p => [p[0], p[3]]) }],
     });
-    const k = S.calLatest.get(l.rx);
+    const k = S.calLatest.get(`${l.rx}|${l.tx}`);
     $(".calsum", c).textContent = !l.cal ? "not calibrated" : k
       ? `cal ${fmtTime(k.ts)}: ${k.n_active} sc, p_thr ${k.p_thr.toFixed(4)}, motion ${k.m_feat} thr ${k.m_thr.toFixed(4)} auc ${k.m_auc.toFixed(2)}${k.m_use ? "" : " (motion off)"}`
       : "calibrated (thresholds not seen this session)";
@@ -388,66 +387,97 @@ function drawTopo() {
 
 /* ---------- control ---------- */
 
-const W = { idx: 0, phase: "idle", until: 0, stepTs: 0, mode: "wizard" };
+const W = { idx: 0, phase: "idle", until: 0, stepTs: 0, session: null, targets: 0, dur: 20 };
+const START_TIMEOUT_S = 6;
+
+function wizardEvent(e) {
+  if (e.event === "start") {
+    Object.assign(W, { session: e.session, targets: e.targets || 0 });
+    if (e.duration) W.dur = e.duration;
+    if (W.phase === "starting") { W.phase = "delay"; W.until = now() + Number($("#calDelay").value || 0); }
+  } else if (e.session !== W.session) {
+    return;
+  } else if (e.event === "phase_start") {
+    if (W.phase === "recording") W.stepTs = e.ts;
+  } else if (e.event === "phase_done") {
+    if (W.phase === "recording" && e.phase === PHASES[W.idx]) { W.idx++; W.phase = "idle"; }
+  } else if (e.event === "done") {
+    W.idx = 4; W.phase = "idle"; W.session = null;
+  } else if (e.event === "aborted") {
+    if (W.phase !== "idle") toast("calibration aborted");
+    Object.assign(W, { idx: 0, phase: "idle", session: null });
+  }
+}
 
 function renderWizard() {
-  const steps = [...PHASES.map(p => `${p}: ${PHASE_HINT[p]}`), "finish: compute thresholds"];
+  const steps = [...PHASES.map(p => `${p}: ${PHASE_HINT[p]}`), "finalize: compute and store every link"];
   $("#calSteps").innerHTML = steps.map((s, i) =>
-    `<li class="${i < W.idx ? "done" : i === W.idx && W.mode === "wizard" ? "cur" : ""}">${esc(s)}</li>`).join("");
+    `<li class="${i < W.idx ? "done" : i === W.idx ? "cur" : ""}">${esc(s)}</li>`).join("");
   const t = now(), left = Math.max(0, Math.ceil(W.until - t));
+  const cur = PHASES[W.idx];
   let msg = "";
-  const byRx = new Map();
-  for (const r of S.calReports) {
-    if (r.ts >= W.stepTs && r.event === W.expEvent && (!W.expPhase || r.phase === W.expPhase)) byRx.set(r.rx, r);
-  }
-  const reports = [...byRx.values()];
-  const expected = [...S.links.values()].filter(l => t - l.last <= STALE_S).length;
-  if (W.phase === "delay") msg = `${W.mode === "recal" ? "Recal" : "Recording '" + PHASES[W.idx] + "'"} starts in ${left} s`;
-  else if (W.phase === "recording") msg = `${W.mode === "recal" ? "Recal" : "Recording '" + PHASES[W.idx] + "'"}: ${left} s left`;
+  if (W.phase === "starting") msg = "Starting round-robin session...";
+  else if (W.phase === "delay") msg = `Recording '${cur}' starts in ${left} s`;
+  else if (W.phase === "recording") msg = `Recording '${cur}' (${W.targets} targets x ${W.dur} s, about ${left} s left)`;
+  else if (W.phase === "finalizing") msg = "Computing thresholds on every node...";
   else if (W.idx > 3) msg = "Calibration finished.";
-  else msg = W.idx < 3 ? `Ready for '${PHASES[W.idx]}'. ${PHASE_HINT[PHASES[W.idx]]}.` : "All phases recorded. Finish computes the thresholds.";
+  else if (W.idx < 3) msg = `Ready for '${cur}'. ${PHASE_HINT[cur]}.`;
+  else msg = "All phases recorded. Finalize computes and stores the thresholds.";
+  if (W.session != null) msg += `\nSession ${W.session}, ${W.targets} target(s)`;
+  const ev = W.phase === "finalizing" ? "link" : "slot_done";
+  const reports = S.calReports.filter(r => r.session === W.session && r.ts >= W.stepTs && r.event === ev
+    && (ev === "link" || r.phase === cur));
   if (W.stepTs && reports.length) {
-    msg += `\nReports ${reports.length}/${expected || "?"}: ` + reports.map(r => `${label(r.rx)} ${r.event} ${r.status}${r.windows ? " (" + r.windows + " win)" : ""}`).join(", ");
+    const exp = W.targets * (W.targets - 1);
+    const bad = reports.filter(r => r.status !== "ok");
+    msg += `\nReports ${reports.length}/${exp || "?"}` + (bad.length
+      ? ", failed: " + bad.map(r => `${label(r.rx)}->${label(r.tx)} ${r.status}`).join(", ") : "");
   }
   $("#calStatus").textContent = msg;
   const busy = W.phase !== "idle";
   const nb = $("#calNext");
   nb.disabled = busy || W.idx > 3;
-  nb.textContent = W.idx < 3 ? `Start ${PHASES[W.idx]}` : W.idx === 3 ? "Finish" : "Done";
-  $("#recalBtn").disabled = busy;
+  nb.textContent = W.idx < 3 ? `Start ${PHASES[W.idx]}` : W.idx === 3 ? "Finalize" : "Done";
 }
 
 function wizardTick() {
   if (W.phase === "idle") return;
-  if (now() < W.until) { renderWizard(); return; }
-  if (W.phase === "delay") {
-    const dur = W.dur;
-    const cmd = W.mode === "recal" ? `recal ${dur}` : `calib ${PHASES[W.idx]} ${dur}`;
-    W.stepTs = now();
-    W.expEvent = W.mode === "recal" ? "recal_done" : "phase_done";
-    W.expPhase = W.mode === "recal" ? null : PHASES[W.idx];
-    sendCmd(cmd).then(r => { if (!r) { W.phase = "idle"; renderWizard(); } });
-    W.phase = "recording"; W.until = now() + dur + 3;
-  } else if (W.phase === "recording") {
+  const t = now();
+  if (W.phase === "starting" && t > W.until) {
     W.phase = "idle";
-    if (W.mode === "wizard") W.idx++;
-    W.mode = "wizard";
+    toast("no 'start' event: is the source node the coordinator, with peers?");
+  } else if (W.phase === "delay" && t >= W.until) {
+    W.stepTs = t; W.phase = "recording";
+    W.until = t + (W.dur + 4) * Math.max(1, W.targets);
+    sendCmd(`calib phase ${PHASES[W.idx]}`).then(r => { if (!r) { W.phase = "idle"; renderWizard(); } });
   }
   renderWizard();
 }
 
-function wizardStart(mode) {
-  const dur = Number(mode === "recal" ? $("#recalS").value : $("#calDur").value);
+function wizardNext() {
+  if (W.idx === 3) {
+    Object.assign(W, { phase: "finalizing", stepTs: now() });
+    sendCmd("calib finalize").then(r => { if (!r) W.phase = "idle"; renderWizard(); });
+    renderWizard();
+    return;
+  }
+  if (W.session != null) {
+    W.phase = "delay"; W.until = now() + Number($("#calDelay").value || 0);
+    renderWizard();
+    return;
+  }
+  const dur = Number($("#calDur").value);
   if (!(dur >= 4)) { toast("duration must be at least 4 s"); return; }
-  W.mode = mode; W.dur = dur;
-  W.phase = "delay"; W.until = now() + Number($("#calDelay").value || 0);
-  wizardTick();
+  Object.assign(W, { idx: 0, phase: "starting", until: now() + START_TIMEOUT_S, dur });
+  sendCmd(`calib start ${dur}`).then(r => { if (!r) { W.phase = "idle"; renderWizard(); } });
+  renderWizard();
 }
 
 function renderCal() {
   $("#calTable").innerHTML = S.calReports.slice(-100).reverse().map(r => `<tr>
-    <td>${fmtTime(r.ts)}</td><td class="mono">${esc(label(r.rx))}</td><td>${r.event}</td><td>${r.phase}</td>
-    <td class="${r.status === "ok" ? "" : "lv-E"}">${r.status}</td><td>${r.windows ?? ""}</td><td>${r.n_active ?? ""}</td>
+    <td>${fmtTime(r.ts)}</td><td class="mono">${r.rx ? esc(label(r.rx)) : ""}</td><td class="mono">${r.rx ? esc(label(r.tx)) : ""}</td>
+    <td>${r.event}</td><td>${r.phase ?? ""}</td>
+    <td class="${r.status == null || r.status === "ok" ? "" : "lv-E"}">${r.status ?? ""}</td><td>${r.windows ?? ""}</td><td>${r.n_active ?? ""}</td>
     <td>${r.p_thr?.toFixed(4) ?? ""}</td><td>${r.p_lo != null ? r.p_lo.toFixed(4) + " / " + r.p_hi.toFixed(4) : ""}</td>
     <td>${r.m_feat ?? ""}</td><td>${r.m_thr?.toFixed(4) ?? ""}</td>
     <td class="${r.m_auc != null && r.m_auc < 0.9 ? "lv-W" : ""}">${r.m_auc?.toFixed(2) ?? ""}</td><td>${r.m_use ?? ""}</td></tr>`).join("");
@@ -597,18 +627,12 @@ $("#rawForm").onsubmit = e => {
   const v = $("#rawCmd").value.trim();
   if (v) sendCmd(v).then(r => { if (r) $("#rawCmd").value = ""; });
 };
-$("#calNext").onclick = () => {
-  if (W.idx < 3) wizardStart("wizard");
-  else if (W.idx === 3) { Object.assign(W, { stepTs: now(), expEvent: "finish", expPhase: null }); sendCmd("calib finish").then(r => { if (r) { W.idx = 4; renderWizard(); } }); }
-};
+$("#calNext").onclick = wizardNext;
 $("#calAbort").onclick = () => {
-  if (W.phase === "recording") sendCmd("calib abort");
-  W.phase = "idle"; W.mode = "wizard"; renderWizard();
+  if (W.session != null || W.phase !== "idle") sendCmd("calib abort");
+  Object.assign(W, { idx: 0, phase: "idle", session: null }); renderWizard();
 };
-$("#calReset").onclick = () => { Object.assign(W, { idx: 0, phase: "idle", stepTs: 0, mode: "wizard" }); renderWizard(); };
-$("#recalBtn").onclick = () => {
-  if (confirm("Recal refreshes the empty-room reference. The room must be empty during the recording. Continue?")) wizardStart("recal");
-};
+$("#calReset").onclick = () => { Object.assign(W, { idx: 0, phase: "idle", stepTs: 0, session: null }); renderWizard(); };
 
 $("#markerForm").onsubmit = e => {
   e.preventDefault();

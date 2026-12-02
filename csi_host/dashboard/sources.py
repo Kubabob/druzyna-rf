@@ -93,7 +93,10 @@ class SerialSource:
 
 
 class UdpSource:
-    """Provisional: one or more text lines per datagram, same format as the gateway UART."""
+    """Text lines per datagram: gateway UART format, or bare JSON from the firmware uplink.
+
+    The firmware uplink (CONFIG_UPLINK_ENABLE) is one-way and sends an "agg" report every
+    CONFIG_UPLINK_INTERVAL_S seconds; console commands only work with a UDP peer that accepts them."""
 
     kind = "udp"
 
@@ -134,8 +137,15 @@ class UdpSource:
                 return
             self._peer = addr
             for line in data.decode("utf-8", "replace").splitlines():
-                if line.strip():
-                    route_line(self.hub, line.rstrip())
+                line = line.strip()
+                if line.startswith("{"):
+                    try:
+                        self.hub.ingest_json(json.loads(line))
+                        continue
+                    except json.JSONDecodeError:
+                        pass
+                if line:
+                    route_line(self.hub, line)
 
     def send(self, line):
         if self._sock is None:
@@ -229,9 +239,10 @@ class FakeSource:
         self._t = None
         self._t0 = time.time()
         self._cal_until = 0.0
-        self._cal_phase = None
         self._pending = []
-        self._nonce = 1000
+        self._session = None
+        self._cal_dur = 20
+        self._slot = 0
         self._rssi = {m: random.randint(-70, -45) for m in self.PEERS}
 
     def describe(self):
@@ -339,52 +350,94 @@ class FakeSource:
         with self._lock:
             self._pending.append((time.time() + delay, fn))
 
-    def _cal_reports(self, event, phase, status="ok", extra=True):
-        for i, rx in enumerate(self.RX):
-            m = {"ev": "cal", "rx": rx, "tx": self.COORD, "event": event, "phase": phase, "status": status,
-                 "windows": 29 if event == "phase_done" else 0}
-            if extra and event in ("finish", "recal_done") and status == "ok":
-                m.update({"n_active": 52 + i, "p_thr": 0.0123 + i * 0.002, "p_lo": 0.008, "p_hi": 0.021,
-                          "m_feat": "dphase_std" if i != 2 else "norm_std", "m_thr": 0.31 + i * 0.05,
-                          "m_auc": 0.97 if i != 2 else 0.82, "m_use": 1 if i != 2 else 0})
-            self._json(m)
+    def _targets(self):
+        return (self.COORD,) + self.RX
 
-    def _ctrl(self, cmd, phase, duration):
-        self._nonce += 1
-        self._json({"ev": "cmd", "cmd": cmd, "phase": phase, "duration": duration, "nonce": self._nonce})
+    def _cal(self, event, **kw):
+        self._json({"ev": "cal", "session": self._session, "event": event, **kw})
+
+    def _cal_link(self, event, slot, phase, rx, tx, status="ok", windows=0, extra=False):
+        m = {"slot": slot, "phase": phase, "rx": rx, "tx": tx, "status": status, "windows": windows}
+        if extra and status == "ok":
+            i = self.RX.index(rx) if rx in self.RX else 0
+            m.update({"n_active": 52 + i, "p_thr": 0.0123 + i * 0.002, "p_lo": 0.008, "p_hi": 0.021,
+                      "m_feat": "dphase_std" if i != 2 else "norm_std", "m_thr": 0.31 + i * 0.05,
+                      "m_auc": 0.97 if i != 2 else 0.82, "m_use": 1 if i != 2 else 0})
+        self._cal(event, **m)
+
+    def _cal_phase(self, phase):
+        session, dur, targets = self._session, self._cal_dur, self._targets()
+        self._cal("phase_start", phase=phase)
+        self._cal_until = time.time() + dur * len(targets)
+        for k, tx in enumerate(targets):
+            def slot_done(k=k, tx=tx):
+                if self._session != session:
+                    return
+                self._slot += 1
+                for rx in targets:
+                    if rx != tx:
+                        self._cal_link("slot_done", self._slot, phase, rx, tx, windows=dur * 2 - 3)
+                if k == len(targets) - 1:
+                    self._cal("phase_done", phase=phase, ok=len(targets), targets=len(targets))
+            self._later(dur * (k + 1), slot_done)
+
+    def _cal_finalize(self):
+        targets = self._targets()
+        n = 0
+        for tx in targets:
+            for rx in targets:
+                if rx != tx:
+                    self._cal_link("link", self._slot, "-", rx, tx, windows=40, extra=True)
+                    n += 1
+        self._cal("done", links=n, targets=len(targets))
+        self._session = None
 
     def send(self, line):
         argv = line.split()
         if not argv:
             return
         if argv[0] == "help":
-            for t in ("commands:", "  status", "  gw on|off", "  calib empty|still|walk [s]",
-                      "  calib finish|abort|clear", "  recal [s]"):
+            for t in ("commands:", "  calib start [s]", "  calib phase empty|still|walk", "  calib finalize",
+                      "  calib abort", "  calib status", "  status", "  gw on|off"):
                 self.hub.ingest_text(t)
         elif argv[0] == "status":
             self.hub.ingest_text(f"self {self.SELF} role RECEIVER, coordinator {self.COORD}, gateway {self.SELF} (self)")
             self._emit_state(time.time(), self._offline(time.time()), {m: 1.0 for m in self.RX})
-        elif argv[0] == "calib" and len(argv) >= 2 and argv[1] in ("empty", "still", "walk"):
-            dur = int(argv[2]) if len(argv) > 2 else 60
-            phase = argv[1]
-            self._ctrl(1, ("empty", "still", "walk").index(phase), dur)
-            self._cal_until = time.time() + dur
-            self._cal_reports("start", phase, extra=False)
-            self._later(dur + 0.5, lambda: self._cal_reports("phase_done", phase))
-        elif argv[0] == "calib" and len(argv) >= 2 and argv[1] in ("finish", "abort", "clear"):
-            self._ctrl({"finish": 2, "abort": 3, "clear": 5}[argv[1]], 0, 0)
-            if argv[1] == "abort":
-                self._cal_until = 0
-            else:
-                ev = "finish" if argv[1] == "finish" else "clear"
-                self._later(0.8, lambda: self._cal_reports(ev, "walk" if ev == "finish" else "empty"))
-        elif argv[0] == "recal":
-            dur = int(argv[1]) if len(argv) > 1 else 60
-            self._ctrl(4, 0, dur)
-            self._cal_until = time.time() + dur
-            self._later(dur + 0.5, lambda: self._cal_reports("recal_done", "recal"))
+        elif argv[0] == "calib" and len(argv) >= 2:
+            self._calib_cmd(argv[1:])
         elif argv[0] == "gw":
             self.hub.ingest_text("gateway on: ESP_OK, rebooting")
+        else:
+            self.hub.ingest_text("unknown command, try 'help'")
+
+    def _calib_cmd(self, args):
+        sub = args[0]
+        if sub in ("empty", "still", "walk"):
+            args, sub = ["phase", sub], "phase"
+        if sub == "start":
+            if self._session is not None:
+                self.hub.ingest_text("calibration already active")
+                return
+            self._session = random.randint(1, 2**32 - 1)
+            self._cal_dur = int(args[1]) if len(args) > 1 else 20
+            self._slot = 0
+            self._cal("start", targets=len(self._targets()), duration=self._cal_dur)
+            self.hub.ingest_text(f"calibration: {len(self._targets())} target(s). "
+                                 "Leave the room, then run 'calib phase empty'")
+        elif self._session is None and sub in ("phase", "finalize", "abort"):
+            self.hub.ingest_text("calibration: run 'calib start' first" if sub != "abort"
+                                 else "calibration: no active session")
+        elif sub == "phase" and len(args) > 1 and args[1] in ("empty", "still", "walk"):
+            self._cal_phase(args[1])
+        elif sub == "finalize":
+            self._later(1.0, self._cal_finalize)
+        elif sub == "abort":
+            self._cal("aborted")
+            self._session = None
+            self._cal_until = 0
+        elif sub == "status":
+            self.hub.ingest_text(f"calibration: {'active' if self._session else 'idle'} session={self._session or 0} "
+                                 f"targets={len(self._targets())} duration={self._cal_dur}")
         else:
             self.hub.ingest_text("unknown command, try 'help'")
 

@@ -67,7 +67,7 @@
       <div class="panel">
         <h3>Calibration wizard</h3>
         <div class="row">
-          <label>Duration <input id="calDur" type="number" min="4" value="60" class="num"> s</label>
+          <label>Per target <input id="calDur" type="number" min="4" value="20" class="num"> s</label>
           <label>Delay <input id="calDelay" type="number" min="0" value="10" class="num"> s</label>
         </div>
         <ol id="calSteps" class="steps"></ol>
@@ -83,11 +83,10 @@
         <div class="row">
           <button data-cmd="status">status</button>
           <button data-cmd="help">help</button>
-          <label>recal <input id="recalS" type="number" min="4" value="60" class="num"> s</label>
-          <button id="recalBtn">Recal (room empty)</button>
+          <button data-cmd="calib status">calib status</button>
         </div>
         <div class="row">
-          <button data-cmd="calib clear" data-confirm="Clear calibration on all receivers? Thresholds stored in NVS are erased.">calib clear</button>
+          <button data-cmd="calib abort">calib abort</button>
           <button data-cmd="gw on" data-confirm="Make the source node a gateway? It reboots.">gw on</button>
           <button data-cmd="gw off" data-confirm="Remove gateway role from the source node? It reboots and the dashboard loses results.">gw off</button>
         </div>
@@ -101,7 +100,7 @@
     <div class="panel">
       <h3>Calibration reports</h3>
       <table class="tbl">
-        <thead><tr><th>Time</th><th>RX</th><th>Event</th><th>Phase</th><th>Status</th><th>Win</th><th>Active SC</th><th>p_thr</th><th>p_lo / p_hi</th><th>Motion feat</th><th>m_thr</th><th>AUC</th><th>Use</th></tr></thead>
+        <thead><tr><th>Time</th><th>RX</th><th>TX</th><th>Event</th><th>Phase</th><th>Status</th><th>Win</th><th>Active SC</th><th>p_thr</th><th>p_lo / p_hi</th><th>Motion feat</th><th>m_thr</th><th>AUC</th><th>Use</th></tr></thead>
         <tbody id="calTable"></tbody>
       </table>
     </div>

@@ -65,6 +65,16 @@ Gateway output, one line per second:
 
 `pr` and `mr` are the presence and motion features divided by their thresholds. A value above 1 means detected. The room is present if any receiver is STILL or MOVING, and moving if any receiver is MOVING.
 
+## UDP uplink (gateway)
+
+With `CONFIG_UPLINK_ENABLE` (menu "CSI mesh"), the gateway also joins the router `UPLINK_WIFI_SSID` and sends one JSON datagram every `UPLINK_INTERVAL_S` seconds to `UPLINK_HOST_IP:UPLINK_PORT`:
+
+```
+{"t":..,"ev":"agg","interval_s":10,"samples":10,"counts":{"UNKNOWN":0,"EMPTY":7,"STILL":3,"MOVING":0,"CALIBRATING":0},"snapshot":{<same object as the #J: state line>}}
+```
+
+The router must be on `CSI_CHANNEL`; otherwise the gateway leaves the mesh channel. Each reconnect scans channels and briefly disturbs CSI, so `UPLINK_RETRY_S` limits retries. `csi_host/dashboard --udp PORT` reads these reports.
+
 ## Signal processing
 
 `main/csi_dsp.c` is pure C and ports `csi_host/csi.py` / `detector.py`:
