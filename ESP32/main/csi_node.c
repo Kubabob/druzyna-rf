@@ -776,6 +776,10 @@ void csi_node_cal_status(void)
                (unsigned)(l->cal_n[DSP_PHASE_EMPTY] + l->cal_n[DSP_PHASE_STILL] +
                           l->cal_n[DSP_PHASE_WALK]));
     }
+    int nvs = store_calib_list();
+    if (used == 0 && nvs > 0) {
+        printf("  (the RAM session cache is empty after reboot; NVS links are loaded on demand)\n");
+    }
     fflush(stdout);
 }
 
