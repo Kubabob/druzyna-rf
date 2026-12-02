@@ -10,7 +10,7 @@ Python tools that read CSI from `ESP32/csi_node` RX boards (or mesh nodes built 
 | `analyze.py DIR` | Compares features of all phases in `DIR` against `empty.csilog`, prints medians and AUC |
 | `detector.py calibrate DIR` | Builds `calib.json` from `empty`, `still`, `walk` recordings |
 | `detector.py live PORT...` | Prints EMPTY / STILL / MOVING every second (`--recal N`, `--dump FILE`) |
-| `gateway.py PORT [watch\|calib\|send]` | Mesh firmware (`ESP32/`): room state from a gateway node, guided round-robin on-device calibration |
+| `gateway.py PORT\|udp:5005 [watch\|calib\|send]` | Mesh firmware (`ESP32/`): room state from a gateway node, guided round-robin on-device calibration |
 | `python -m dashboard` | Browser dev dashboard for the mesh firmware, see below |
 
 Opening a port resets the board (DTR/RTS), so only one tool can use the RX boards at a time.
@@ -62,7 +62,7 @@ Browser UI that replaces the serial monitor for the mesh firmware. Run it from `
 
 ```bash
 python -m dashboard --serial /dev/ttyUSB0          # gateway node on USB
-python -m dashboard --udp 5005                     # gateway firmware uplink over WiFi (read-only)
+python -m dashboard --udp 5005                     # gateway over its Wi-Fi uplink
 python -m dashboard --replay recordings/FILE.jsonl --speed 4
 python -m dashboard --fake                         # simulated gateway, no hardware
 ```
@@ -73,10 +73,12 @@ Tabs:
 - **Mesh**: topology, nodes with aliases, and join / leave / role events, as seen by the source node.
 - **Control**: guided round-robin calibration (`calib start`, three phases, `calib finalize`), raw console commands, and per-link calibration reports.
 - **Logs**: firmware log with level, tag and text filters.
-- **Settings**: source type, serial port, UDP listen port and command destination, aliases.
+- **Settings**: source type, serial port, UDP listen port, gateway address and command token, aliases.
 
 The header records sessions to `recordings/*.jsonl` and adds markers. Settings and aliases are saved in `dashboard/config.json`.
 
 The server needs only `requirements.txt` (no web framework). It binds to localhost by default because it can send commands to the mesh. Do not use `--host 0.0.0.0` on untrusted networks.
 
-UDP mode accepts the firmware uplink (`CONFIG_UPLINK_ENABLE`, see `ESP32/README.md`): one bare JSON `"ev":"agg"` report every `CONFIG_UPLINK_INTERVAL_S` seconds, whose `snapshot` is shown as room state. It also accepts datagrams with gateway console lines. The firmware uplink is one-way, so calibration and other commands need `--serial`. With the default 10 s interval, receiver cards show stale between reports.
+UDP mode talks to the firmware uplink (`CONFIG_UPLINK_ENABLE`, see `ESP32/README.md`) through `udp_link.py`. It receives the gateway's console output and "agg" reports, and sends commands with an id, resending up to 3 times when no ack arrives within 1 s. Commands go to `--udp-dest IP:PORT`, or by default to the address the gateway sends from. The gateway only takes commands from its `UPLINK_HOST_IP`, so run the dashboard on that host. Pass `--udp-token` if the gateway has `UPLINK_CMD_TOKEN`. An older `dashboard/config.json` may still hold `udp_dest_port` 5006; set it to 0.
+
+`gateway.py udp:5005 calib` runs the same guided calibration over Wi-Fi (`--udp-dest`, `--udp-token` as above).

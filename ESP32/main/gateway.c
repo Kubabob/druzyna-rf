@@ -13,6 +13,7 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "sdkconfig.h"
 
@@ -40,6 +41,7 @@ typedef struct {
 static bool s_gateway;
 static node_entry_t s_nodes[MAX_NODES];
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
+static SemaphoreHandle_t s_cmd_lock;
 
 static int64_t now_ms(void)
 {
@@ -235,7 +237,8 @@ static void handle_line(char *line)
 {
     char *argv[4] = {0};
     int argc = 0;
-    for (char *tok = strtok(line, " \t"); tok && argc < 4; tok = strtok(NULL, " \t")) {
+    char *save = NULL;
+    for (char *tok = strtok_r(line, " \t", &save); tok && argc < 4; tok = strtok_r(NULL, " \t", &save)) {
         argv[argc++] = tok;
     }
     if (argc == 0) {
@@ -317,6 +320,16 @@ static void handle_line(char *line)
     printf("unknown command, try 'help'\n");
 }
 
+void gateway_exec_line(const char *line)
+{
+    char buf[CMD_LINE_MAX];
+    strlcpy(buf, line, sizeof(buf));
+    xSemaphoreTake(s_cmd_lock, portMAX_DELAY);
+    handle_line(buf);
+    fflush(stdout);
+    xSemaphoreGive(s_cmd_lock);
+}
+
 static void console_task(void *arg)
 {
     char line[CMD_LINE_MAX];
@@ -329,8 +342,7 @@ static void console_task(void *arg)
         if (ch == '\r' || ch == '\n') {
             if (n > 0) {
                 line[n] = '\0';
-                handle_line(line);
-                fflush(stdout);
+                gateway_exec_line(line);
                 n = 0;
             }
         } else if (n < CMD_LINE_MAX - 1) {
@@ -355,6 +367,11 @@ esp_err_t gateway_start(void)
         return err;
     }
     uart_vfs_dev_use_driver(UART_NUM);
+
+    s_cmd_lock = xSemaphoreCreateMutex();
+    if (s_cmd_lock == NULL) {
+        return ESP_ERR_NO_MEM;
+    }
 
     if (xTaskCreate(console_task, "console", 4096, NULL, 3, NULL) != pdPASS) {
         return ESP_ERR_NO_MEM;

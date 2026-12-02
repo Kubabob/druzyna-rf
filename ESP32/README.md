@@ -12,6 +12,13 @@ Target: classic ESP32 (tested design: ESP32-D0WD-V3 DevKit), ESP-IDF v5.4.
 ./build.sh menuconfig          # "CSI mesh" menu: channel, sounding rate, raw dump, detection tunables
 ```
 
+Settings that should last go in the defaults files, not menuconfig:
+
+- `sdkconfig.defaults` (committed): settings the whole team shares.
+- `sdkconfig.defaults.local` (git-ignored): router SSID and password, host IP, command token. Copy `sdkconfig.defaults.local.example`.
+
+`build.sh` loads both and regenerates `build/sdkconfig` when either file or `main/Kconfig.projbuild` is newer. The old file is kept as `build/sdkconfig.stale`, and menuconfig changes in it are lost.
+
 All nodes must run the same build: the wire format is versioned (`PROTO_VERSION` in `main/proto.h`), and nodes drop packets from other versions.
 
 ## Roles
@@ -67,13 +74,22 @@ Gateway output, one line per second:
 
 ## UDP uplink (gateway)
 
-With `CONFIG_UPLINK_ENABLE` (menu "CSI mesh"), the gateway also joins the router `UPLINK_WIFI_SSID` and sends one JSON datagram every `UPLINK_INTERVAL_S` seconds to `UPLINK_HOST_IP:UPLINK_PORT`:
+With `CONFIG_UPLINK_ENABLE` (menu "CSI mesh"), the gateway joins the router `UPLINK_WIFI_SSID` and talks to `UPLINK_HOST_IP` over UDP port `UPLINK_PORT`. It uses the same port on both ends. With an empty SSID the uplink stays off.
+
+Gateway to host:
+
+- Console output, as text lines packed into datagrams. `UPLINK_MIRROR` selects `#J:` events only, events plus command replies (default), or everything including log lines. Raw CSI `#C:` lines are never sent.
+- With `UPLINK_AGG_ENABLE`, one bare JSON report every `UPLINK_INTERVAL_S` seconds:
 
 ```
 {"t":..,"ev":"agg","interval_s":10,"samples":10,"counts":{"UNKNOWN":0,"EMPTY":7,"STILL":3,"MOVING":0,"CALIBRATING":0},"snapshot":{<same object as the #J: state line>}}
 ```
 
-The router must be on `CSI_CHANNEL`; otherwise the gateway leaves the mesh channel. Each reconnect scans channels and briefly disturbs CSI, so `UPLINK_RETRY_S` limits retries. `csi_host/dashboard --udp PORT` reads these reports.
+Host to gateway (`UPLINK_CMD_ENABLE`): console commands, one per line, as `[TOKEN ][@ID ]command`, for example `@17 calib start 20`. With an id the gateway answers `#J:{"ev":"ack","id":17,"dup":0}` after running it, and acknowledges a repeated id with `"dup":1` without running it again, so the host can resend lost commands. `csi_host/udp_link.py` does this.
+
+Access: only `UPLINK_HOST_IP` may send commands. With `UPLINK_CMD_ANY_SOURCE`, any address may, and output follows the last sender (then `UPLINK_HOST_IP` may be empty). `UPLINK_CMD_TOKEN` adds a shared prefix. Both are plain text on the network: anyone on it can forge a source address or read the token.
+
+The router must be on `CSI_CHANNEL`; otherwise the gateway leaves the mesh channel. Each reconnect scans channels and briefly disturbs CSI, so `UPLINK_RETRY_S` limits retries.
 
 ## Signal processing
 

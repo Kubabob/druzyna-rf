@@ -8,7 +8,7 @@ from pathlib import Path
 from .sources import make_source
 
 STATIC = Path(__file__).parent / "static"
-SETTINGS_KEYS = ("source", "serial_port", "baud", "udp_listen", "udp_dest_ip", "udp_dest_port", "replay_file",
+SETTINGS_KEYS = ("source", "serial_port", "baud", "udp_listen", "udp_dest_ip", "udp_dest_port", "udp_token", "replay_file",
                  "replay_speed")
 
 
@@ -19,7 +19,8 @@ class Config:
         "baud": 921600,
         "udp_listen": 5005,
         "udp_dest_ip": "",
-        "udp_dest_port": 5006,
+        "udp_dest_port": 0,
+        "udp_token": "",
         "replay_file": "",
         "replay_speed": 1.0,
         "aliases": {},

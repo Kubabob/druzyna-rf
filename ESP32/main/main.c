@@ -8,10 +8,14 @@
 #include "mesh_discovery.h"
 #include "sounder.h"
 #include "store.h"
+#include "tee.h"
 #include "uplink.h"
 
 void app_main(void)
 {
+    /* Before any task is created, so every task prints through it. */
+    ESP_ERROR_CHECK(tee_init());
+
     esp_err_t ret = nvs_flash_init();
     if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND) {
         ESP_ERROR_CHECK(nvs_flash_erase());

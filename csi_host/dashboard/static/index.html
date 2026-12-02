@@ -135,9 +135,10 @@
         </fieldset>
         <fieldset data-for="udp">
           <label class="field">Listen port <input name="udp_listen" type="number"></label>
-          <label class="field">Command destination IP <input name="udp_dest_ip" placeholder="empty = last sender"></label>
-          <label class="field">Command destination port <input name="udp_dest_port" type="number"></label>
-          <p class="muted small">Provisional: expects the gateway's console lines in UDP datagrams. Will follow the transport once it is merged.</p>
+          <label class="field">Gateway IP <input name="udp_dest_ip" placeholder="empty = whoever sends"></label>
+          <label class="field">Gateway port <input name="udp_dest_port" type="number" placeholder="0 = same as sender"></label>
+          <label class="field">Command token <input name="udp_token" placeholder="empty = none"></label>
+          <p class="muted small">Firmware uplink (CONFIG_UPLINK_ENABLE). The gateway only takes commands from its UPLINK_HOST_IP unless UPLINK_CMD_ANY_SOURCE is set.</p>
         </fieldset>
         <fieldset data-for="replay">
           <label class="field">File <input name="replay_file" placeholder="recordings/….jsonl"></label>

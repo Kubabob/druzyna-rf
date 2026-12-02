@@ -14,6 +14,10 @@ esp_err_t gateway_init(bool is_gateway);
  * once-per-second '#J:' JSON room state on the gateway. */
 esp_err_t gateway_start(void);
 
+/* After gateway_start(). Runs one console command line, as typed on the UART.
+ * Safe to call from any task; commands run one at a time. */
+void gateway_exec_line(const char *line);
+
 typedef enum {
     GW_ROOM_UNKNOWN = 0,
     GW_ROOM_EMPTY,

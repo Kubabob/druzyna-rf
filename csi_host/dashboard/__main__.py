@@ -17,7 +17,8 @@ def main():
     src.add_argument("--replay", metavar="FILE", help="replay a recorded .jsonl session")
     src.add_argument("--fake", action="store_true", help="simulated gateway, no hardware")
     ap.add_argument("--baud", type=int)
-    ap.add_argument("--udp-dest", metavar="IP:PORT", help="where to send commands in UDP mode")
+    ap.add_argument("--udp-dest", metavar="IP:PORT", help="gateway address in UDP mode (default: whoever sends)")
+    ap.add_argument("--udp-token", help="CONFIG_UPLINK_CMD_TOKEN of the gateway, if set")
     ap.add_argument("--speed", type=float, default=1.0, help="replay speed factor")
     ap.add_argument("--host", default="127.0.0.1", help="HTTP bind address (default: localhost only)")
     ap.add_argument("--port", type=int, default=8080, help="HTTP port")
@@ -40,6 +41,8 @@ def main():
     if a.udp_dest:
         ip, _, port = a.udp_dest.rpartition(":")
         d.update(udp_dest_ip=ip, udp_dest_port=int(port))
+    if a.udp_token is not None:
+        d["udp_token"] = a.udp_token
     cfg.save()
 
     hub = Hub(a.recordings)

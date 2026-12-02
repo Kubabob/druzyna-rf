@@ -1,12 +1,12 @@
 import json
 import random
-import socket
 import threading
 import time
 
 import serial
 
 from gateway import JSON_PREFIX, Gateway
+from udp_link import UdpLink
 
 
 def route_line(hub, line):
@@ -93,77 +93,42 @@ class SerialSource:
 
 
 class UdpSource:
-    """Text lines per datagram: gateway UART format, or bare JSON from the firmware uplink.
-
-    The firmware uplink (CONFIG_UPLINK_ENABLE) is one-way and sends an "agg" report every
-    CONFIG_UPLINK_INTERVAL_S seconds; console commands only work with a UDP peer that accepts them."""
+    """Gateway over Wi-Fi: the firmware's two-way UDP uplink (CONFIG_UPLINK_ENABLE)."""
 
     kind = "udp"
 
-    def __init__(self, listen_port, dest_ip="", dest_port=0):
+    def __init__(self, listen_port, dest_ip="", dest_port=0, token=""):
         self.listen_port = listen_port
         self.dest_ip = dest_ip
         self.dest_port = dest_port
-        self._peer = None
-        self._sock = None
-        self._stop = threading.Event()
-        self._t = None
+        self.token = token
+        self._link = None
 
     def describe(self):
-        dest = f"{self.dest_ip}:{self.dest_port}" if self.dest_ip else "last sender"
+        dest = f"{self.dest_ip}:{self.dest_port or self.listen_port}" if self.dest_ip else "the gateway that sends"
         return f"udp listen :{self.listen_port}, commands to {dest}"
 
     def start(self, hub):
         self.hub = hub
         try:
-            self._sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            self._sock.bind(("0.0.0.0", self.listen_port))
-            self._sock.settimeout(0.5)
+            self._link = UdpLink(self.listen_port, hub.ingest_json, hub.ingest_text, self.dest_ip, self.dest_port,
+                                 self.token, on_fail=self._failed)
         except OSError as e:
             hub.source_status(False, f"udp bind :{self.listen_port}: {e}")
             return
         hub.source_status(True, f"listening on udp :{self.listen_port}")
-        self._t = threading.Thread(target=self._pump, daemon=True)
-        self._t.start()
 
-    def _pump(self):
-        while not self._stop.is_set():
-            try:
-                data, addr = self._sock.recvfrom(65535)
-            except socket.timeout:
-                continue
-            except OSError:
-                return
-            self._peer = addr
-            for line in data.decode("utf-8", "replace").splitlines():
-                line = line.strip()
-                if line.startswith("{"):
-                    try:
-                        self.hub.ingest_json(json.loads(line))
-                        continue
-                    except json.JSONDecodeError:
-                        pass
-                if line:
-                    route_line(self.hub, line)
+    def _failed(self, cmd):
+        self.hub.ingest_text(f"udp: no ack for '{cmd}' after {self._link.retries} retries")
 
     def send(self, line):
-        if self._sock is None:
+        if self._link is None:
             raise RuntimeError("udp socket not open")
-        if self.dest_ip and self.dest_port:
-            target = (self.dest_ip, self.dest_port)
-        elif self._peer:
-            target = (self._peer[0], self.dest_port or self._peer[1])
-        else:
-            raise RuntimeError("no udp destination set and nothing received yet")
-        self._sock.sendto((line + "\n").encode(), target)
+        self._link.send(line)
 
     def stop(self):
-        self._stop.set()
-        if self._t:
-            self._t.join(timeout=2)
-        if self._sock:
-            self._sock.close()
+        if self._link:
+            self._link.close()
 
 
 class ReplaySource:
@@ -452,7 +417,8 @@ def make_source(cfg):
     if kind == "serial":
         return SerialSource(cfg["serial_port"], int(cfg["baud"]))
     if kind == "udp":
-        return UdpSource(int(cfg["udp_listen"]), cfg.get("udp_dest_ip", ""), int(cfg.get("udp_dest_port") or 0))
+        return UdpSource(int(cfg["udp_listen"]), cfg.get("udp_dest_ip", ""), int(cfg.get("udp_dest_port") or 0),
+                         cfg.get("udp_token", ""))
     if kind == "replay":
         return ReplaySource(cfg["replay_file"], float(cfg.get("replay_speed", 1.0)))
     if kind == "fake":

@@ -57,6 +57,29 @@ class Gateway:
         self.s.close()
 
 
+class UdpGateway:
+    """Talks to the gateway over its Wi-Fi UDP uplink; same interface as Gateway."""
+
+    def __init__(self, listen_port, on_json, on_text=None, dest="", token=""):
+        from udp_link import UdpLink
+        ip, _, port = dest.rpartition(":") if dest else ("", "", "0")
+        self.link = UdpLink(listen_port, on_json, on_text, ip, int(port or 0), token,
+                            on_fail=lambda c: print(f"udp: no ack for '{c}'", flush=True))
+        if not dest:
+            deadline = time.time() + 5
+            while self.link.peer is None and time.time() < deadline:
+                time.sleep(0.1)
+            if self.link.peer is None:
+                raise SystemExit(f"nothing heard on udp :{listen_port}; pass --udp-dest IP:PORT")
+
+    def send(self, cmd):
+        self.link.send(cmd)
+
+    def close(self):
+        time.sleep(0.5)
+        self.link.close()
+
+
 def fmt_state(m):
     nodes = " | ".join(
         f"{n['rx'][-8:]}: {n['state']:<12} pr {n['pr']:4.1f}x mr {n['mr']:4.1f}x {n['n']:3d}f {n['rssi']}dBm"
@@ -139,7 +162,9 @@ def calibrate(gw, duration, delay, cal_state):
 
 def main():
     ap = argparse.ArgumentParser(description="Mesh gateway console: room state and guided calibration")
-    ap.add_argument("port")
+    ap.add_argument("port", help="gateway serial port, or udp:LISTEN_PORT for the Wi-Fi uplink")
+    ap.add_argument("--udp-dest", metavar="IP:PORT", default="", help="gateway address (default: whoever sends)")
+    ap.add_argument("--udp-token", default="", help="CONFIG_UPLINK_CMD_TOKEN, if set")
     ap.add_argument("--baud", type=int, default=DEFAULT_BAUD)
     ap.add_argument("--json", action="store_true", help="print raw JSON messages")
     ap.add_argument("--log", action="store_true", help="also print firmware log lines")
@@ -151,11 +176,15 @@ def main():
     s = sub.add_parser("send", help="send one raw console command")
     s.add_argument("line", nargs="+")
     a = ap.parse_args()
+    udp_port = int(a.port[4:]) if a.port.startswith("udp:") else None
 
     quiet = a.cmd == "calib"
     cal_state = CalState()
-    gw = Gateway(a.port, a.baud, printer(a.json, quiet, cal_state),
-                 (lambda t: print(t, flush=True)) if a.log else None)
+    on_text = (lambda t: print(t, flush=True)) if a.log else None
+    if udp_port:
+        gw = UdpGateway(udp_port, printer(a.json, quiet, cal_state), on_text, a.udp_dest, a.udp_token)
+    else:
+        gw = Gateway(a.port, a.baud, printer(a.json, quiet, cal_state), on_text)
     try:
         if a.cmd == "calib":
             calibrate(gw, a.duration, a.delay, cal_state)
