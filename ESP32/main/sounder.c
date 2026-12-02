@@ -72,6 +72,9 @@ esp_err_t sounder_init(void)
 void sounder_set_active(bool on)
 {
     s_probe_deadline_us = 0;
+    if (s_task == NULL) {
+        return;
+    }
     if (on == s_active) {
         return;
     }

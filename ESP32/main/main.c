@@ -8,6 +8,7 @@
 #include "mesh_discovery.h"
 #include "sounder.h"
 #include "store.h"
+#include "uplink.h"
 
 void app_main(void)
 {
@@ -28,4 +29,5 @@ void app_main(void)
     ESP_ERROR_CHECK(mesh_discovery_start(is_gateway));
     ESP_ERROR_CHECK(csi_node_start());
     ESP_ERROR_CHECK(gateway_start());
+    ESP_ERROR_CHECK(uplink_start(is_gateway));
 }

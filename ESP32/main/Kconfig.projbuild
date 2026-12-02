@@ -24,7 +24,7 @@ menu "CSI mesh"
 
     config CSI_PROMISCUOUS
         bool "Enable promiscuous mode (management frames) for CSI capture"
-        default y
+        default n
 
     config CSI_RAW_DUMP
         bool "Also stream raw CSI as '#C:' base64 lines (for csi_host tools)"
@@ -62,5 +62,50 @@ menu "CSI mesh"
         int "Gateway drops node results older than this (ms)"
         range 1000 30000
         default 3000
+
+    config UPLINK_ENABLE
+        bool "Forward aggregated room state to a UDP host (gateway node only)"
+        default y
+        help
+            The gateway node joins a Wi-Fi router and sends a JSON summary
+            over UDP every UPLINK_INTERVAL_S seconds. The router MUST be on
+            the same channel as CSI_CHANNEL, otherwise the gateway leaves
+            the mesh channel.
+
+    config UPLINK_WIFI_SSID
+        string "Router SSID"
+        depends on UPLINK_ENABLE
+        default "to_nie_jammer"
+
+    config UPLINK_WIFI_PASS
+        string "Router password (empty = open network)"
+        depends on UPLINK_ENABLE
+        default "rf_team_123"
+
+    config UPLINK_HOST_IP
+        string "Destination IPv4 address"
+        depends on UPLINK_ENABLE
+        default "10.80.76.80"
+
+    config UPLINK_PORT
+        int "Destination UDP port"
+        depends on UPLINK_ENABLE
+        range 1 65535
+        default 5005
+
+    config UPLINK_INTERVAL_S
+        int "Report interval (s)"
+        depends on UPLINK_ENABLE
+        range 1 3600
+        default 10
+
+    config UPLINK_RETRY_S
+        int "Wi-Fi reconnect backoff (s)"
+        depends on UPLINK_ENABLE
+        range 5 300
+        default 15
+        help
+            Every connection attempt scans channels, which briefly disturbs
+            CSI and ESP-NOW on the gateway, so do not retry too often.
 
 endmenu
